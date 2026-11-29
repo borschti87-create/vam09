@@ -34,6 +34,7 @@
             </section>
             <nav class="admin-tools" aria-label="Buchungsverwaltung">
                 <a href="#admin-monat">Monatsübersicht</a>
+                <a href="#admin-jahr" id="admin-year-link">Jahresübersicht</a>
                 <a href="#admin-anfragen">Offene Anfragen</a>
                 <a href="#admin-slots">Zeiten und Buchungen</a>
                 <a href="#admin-einstellungen">Einstellungen</a>
@@ -43,6 +44,16 @@
                 <h2 id="admin-anfragen-titel">Offene Anfragen</h2>
                 <div id="admin-requests"></div>
             </section>
+            <details id="admin-jahr" class="calendar-panel">
+                <summary>Jahresübersicht</summary>
+                <div class="calendar-toolbar admin-year-toolbar">
+                    <button id="admin-year-prev" class="button button-small button-line" type="button" aria-label="Vorheriges Jahr">‹</button>
+                    <label>Jahr <input id="admin-year" type="number" min="2000" max="2099" step="1" required></label>
+                    <button id="admin-year-next" class="button button-small button-line" type="button" aria-label="Nächstes Jahr">›</button>
+                </div>
+                <p id="admin-year-status" class="feedback" role="status"></p>
+                <div id="admin-year-months"></div>
+            </details>
             <section id="admin-monat" aria-labelledby="admin-monat-titel">
                 <h2 id="admin-monat-titel">Monatsübersicht</h2>
                 <dl id="admin-month-totals" class="admin-metrics"></dl>

@@ -19,17 +19,19 @@ test('Löschfrist beginnt am Terminende und erhält die Zahlungsdaten', async ()
     try {
         await db.exec(`
             CREATE TABLE bookings (id integer, day date, start_hour integer, hours integer,
-                name text NOT NULL, email text NOT NULL, contact_deleted_at timestamptz, cents integer, paid boolean, rejection_reason text);
+                name text NOT NULL, email text NOT NULL, contact_deleted_at timestamptz, cents integer, paid boolean,
+                rejection_reason text, cancellation_reason text);
             INSERT INTO bookings VALUES
-                (1, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 35, 23, 1, 'Alt', 'alt@example.invalid', NULL, 500, true, 'Alt'),
-                (2, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 20, 23, 1, 'Neu', 'neu@example.invalid', NULL, 800, false, 'Neu'),
-                (3, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date + 45, 23, 1, 'Geplant', 'geplant@example.invalid', NULL, 500, false, NULL);
+                (1, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 35, 23, 1, 'Alt', 'alt@example.invalid', NULL, 500, true, 'Alt', 'Alt'),
+                (2, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 20, 23, 1, 'Neu', 'neu@example.invalid', NULL, 800, false, 'Neu', 'Neu'),
+                (3, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date + 45, 23, 1, 'Geplant', 'geplant@example.invalid', NULL, 500, false, NULL, NULL);
         `);
         await deleteExpiredBookingContacts(db);
-        const { rows } = await db.query('SELECT id, name, email, contact_deleted_at, cents, paid, rejection_reason FROM bookings ORDER BY id');
+        const { rows } = await db.query('SELECT id, name, email, contact_deleted_at, cents, paid, rejection_reason, cancellation_reason FROM bookings ORDER BY id');
         assert.ok(rows[0].contact_deleted_at);
         assert.deepEqual([rows[0].name, rows[0].email, rows[0].cents, rows[0].paid], ['', '', 500, true]);
         assert.deepEqual(rows.map(row => row.rejection_reason), [null, 'Neu', null]);
+        assert.deepEqual(rows.map(row => row.cancellation_reason), [null, 'Neu', null]);
         assert.deepEqual(rows.slice(1).map(row => [row.email, row.contact_deleted_at]), [['neu@example.invalid', null], ['geplant@example.invalid', null]]);
         await deleteExpiredBookingContacts(db);
         assert.deepEqual((await db.query('SELECT contact_deleted_at FROM bookings WHERE id=1')).rows[0].contact_deleted_at, rows[0].contact_deleted_at);
@@ -43,17 +45,22 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
         const original = globalThis.fetch;
         let paymentEmailKey;
         let rejectionEmailRetried = false;
+        let originalRejectionKey;
         globalThis.fetch = async (url, options) => {
             if (url !== 'https://api.resend.com/emails') return original(url, options);
             const data = JSON.parse(options.body);
             if (data.subject.includes('wurde abgelehnt')) {
-                if (!data.text.includes('Der Raum wird an diesem Tag gewartet.') || data.to[0] !== 'booking@example.invalid') {
+                const reason = data.text.split('Begründung des KuH-Teams:\\n')[1]?.split('\\n\\n')[0];
+                const key = options.headers['Idempotency-Key'];
+                if (!['Der Raum wird an diesem Tag gewartet.', 'Test Test Test'].includes(reason) || data.to[0] !== 'booking@example.invalid') {
                     return new Response(null, { status: 400 });
                 }
                 if (!rejectionEmailRetried) {
                     rejectionEmailRetried = true;
+                    originalRejectionKey = key;
                     return new Response(null, { status: 503 });
                 }
+                if ((reason === 'Test Test Test') === (key === originalRejectionKey)) return new Response(null, { status: 400 });
             }
             if (data.subject.startsWith('Neue KuH-')) {
                 const [attachment] = data.attachments ?? [];
@@ -63,6 +70,10 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
                     !data.html?.includes('Buchung zusagen') || !data.html.includes('&amp;aktion=zusage') ||
                     data.attachments?.length !== 1 || attachment.filename !== 'KuH-Anfragebeleg-' + reference + '.pdf' ||
                     !Buffer.from(attachment.content, 'base64').toString('ascii', 0, 5).startsWith('%PDF-')) return new Response(null, { status: 400 });
+            } else if (data.subject.endsWith('wurde storniert')) {
+                if (data.to[0] !== 'booking@example.invalid' || data.attachments ||
+                    !data.text.includes('17:00–19:00 Uhr') ||
+                    !data.text.includes('Begründung des KuH-Teams:\\nDefekte Technik\\n')) return new Response(null, { status: 400 });
             } else if (data.subject.startsWith('Deine KuH-Buchung')) {
                 const [attachment] = data.attachments ?? [];
                 const reference = data.subject.split(' ').at(-1);
@@ -192,7 +203,7 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.deepEqual((await api(`/api/availability?${urlQuery}`)).body.starts, []);
     assert.deepEqual((await api(calendar)).body.days, {});
     assert.deepEqual((await api(`/api/admin/month?month=${month}`, 'GET', undefined, true)).body, {
-        times: [{ day: tomorrow, free: 2 }], bookings: [{ day: tomorrow, booked: 1, unpaid: 1, cancelled: 0, pending: 0 }]
+        times: [{ day: tomorrow, free: 2 }], bookings: [{ day: tomorrow, booked: 1, unpaid: 1, cancelled: 0, rejected: 0, pending: 0 }]
     });
     const monthDetails = (category, selectedMonth = month, admin = true) =>
         api(`/api/admin/month/details?month=${selectedMonth}&category=${category}`, 'GET', undefined, admin);
@@ -207,6 +218,11 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal(list.body.bookings.length, 1);
     assert.equal(list.body.bookings[0].email, base.email);
     const action = `/api/admin/bookings/${successful.id}`;
+    const yearPath = `/api/admin/year?year=${tomorrow.slice(0, 4)}`;
+    assert.equal((await api(yearPath)).status, 401);
+    const yearTotals = (await api(yearPath, 'GET', undefined, true)).body;
+    assert.deepEqual(yearTotals.times, [{ month: Number(tomorrow.slice(5, 7)), free: 2 }]);
+    assert.deepEqual(yearTotals.bookings, [{ month: Number(tomorrow.slice(5, 7)), booked: 1, unpaid: 1, cancelled: 0, rejected: 0, pending: 0 }]);
     assert.equal((await api(action, 'POST', { action: 'retry-payment-mail' }, true)).status, 409);
     assert.deepEqual((await api(action, 'POST', { action: 'paid' }, true)).body, { ok: true, emailSent: false });
     const paidBooking = (await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).body.bookings[0];
@@ -216,7 +232,10 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).body.bookings[0].payment_email_sent, true);
     assert.equal((await api(action, 'POST', { action: 'cancel' }, true)).status, 409);
     assert.equal((await api(action, 'POST', { action: 'unpaid' }, true)).status, 200);
-    assert.equal((await api(action, 'POST', { action: 'cancel' }, true)).status, 200);
+    assert.deepEqual((await api(action, 'POST', { action: 'cancel', reason: 'Defekte Technik' }, true)).body, { ok: true, emailSent: true });
+    const cancelledBooking = (await monthDetails('cancelled')).body.bookings[0];
+    assert.equal(cancelledBooking.cancellation_reason, 'Defekte Technik');
+    assert.equal(cancelledBooking.cancellation_email_sent, true);
     assert.deepEqual((await api(`/api/availability?${urlQuery}`)).body.starts, [16, 17, 18]);
     const off = await api('/api/admin/settings', 'POST', { ...savedSettings, emailKey: '', emailEnabled: false, paypalEnabled: false }, true);
     assert.equal(off.body.emailKeySet, true);
@@ -281,6 +300,11 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api(candidatePath, 'POST', { action: 'reject', reason: 'x'.repeat(501) }, true)).status, 400);
     assert.deepEqual((await api(candidatePath, 'POST', { action: 'reject', reason: 'Der Raum wird an diesem Tag gewartet.' }, true)).body, { ok: true, emailSent: false });
     assert.deepEqual((await api(candidatePath, 'POST', { action: 'retry-mail' }, true)).body, { ok: true, emailSent: true });
+    assert.equal((await api(candidatePath, 'POST', { action: 'reject', reason: 'Test Test Test' }, true)).status, 409);
+    assert.deepEqual((await api(candidatePath, 'POST', { action: 'correct-reason', reason: 'Test Test Test' }, true)).body, { ok: true, emailSent: true });
+    const corrected = (await api(`/api/admin/schedule?day=${candidate.day}`, 'GET', undefined, true)).body.bookings.find(booking => booking.id === candidate.id);
+    assert.equal(corrected.rejection_reason, 'Test Test Test');
+    assert.deepEqual((await monthDetails('rejected', candidateMonth)).body.bookings.map(booking => booking.id), [candidate.id]);
     assert.deepEqual((await monthDetails('pending', candidateMonth)).body.bookings, []);
     assert.equal((await api(candidatePath, 'POST', { action: 'approve' }, true)).status, 409);
     assert.deepEqual(await workshopHours(after(2)), [12]);

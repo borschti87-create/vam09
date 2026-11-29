@@ -54,6 +54,9 @@ const schema = `
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS request_email_sent boolean NOT NULL DEFAULT false;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS contact_deleted_at timestamptz;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS rejection_reason text;
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cancellation_reason text;
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS cancellation_email_sent boolean NOT NULL DEFAULT false;
+    ALTER TABLE bookings ADD COLUMN IF NOT EXISTS decision_email_id uuid;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_email_id uuid;
     ALTER TABLE bookings ADD COLUMN IF NOT EXISTS payment_email_sent boolean NOT NULL DEFAULT false;
     CREATE INDEX IF NOT EXISTS slots_day ON slots(day);
@@ -338,37 +341,52 @@ async function confirmByEmail(booking, saved) {
 
 async function notifyApproval(booking, saved) {
     const pending = booking.approval_status === 'pending';
-    if (!pending && booking.approval_status !== 'rejected') return confirmByEmail(booking, saved);
-    if (pending ? booking.request_email_sent : booking.email_sent) return true;
-    const address = pending ? displaySettings(saved).approvalEmail : booking.email;
+    if (booking.cancelled) return notifyNegativeDecision(booking, saved);
+    if (!pending) return confirmByEmail(booking, saved);
+    if (booking.request_email_sent) return true;
+    const address = displaySettings(saved).approvalEmail;
     if (!address) return false;
     const ref = reference(booking.id);
-    const subject = pending ? `Neue KuH-Buchungsanfrage ${ref}` : `Deine KuH-Anfrage ${ref} wurde abgelehnt`;
+    const subject = `Neue KuH-Buchungsanfrage ${ref}`;
     const details = bookingDetails(booking);
     try {
-        let text = `${subject}.\n${details.room} · ${details.date} · ${details.time} (Ortszeit)\n\n`;
-        if (!pending && booking.rejection_reason) text += `Begründung des KuH-Teams:\n${booking.rejection_reason}\n\n`;
-        text += `Bei Rückfragen erreichst du das KuH-Team unter ${kuhEmail}.`;
-        let options;
-        if (pending) {
-            const link = new URL('/admin.html', site || `http://localhost:${port}`);
-            link.searchParams.set('tag', booking.day);
-            link.searchParams.set('anfrage', booking.id);
-            link.searchParams.set('aktion', 'zusage');
-            const email = createBookingEmail({ ...details, approvalLink: link.href });
-            const pdf = await createBookingReceipt({ ...details, pending: true });
-            text = email.text;
-            options = { html: email.html, attachments: [{ filename: `KuH-Anfragebeleg-${ref}.pdf`, content: Buffer.from(pdf).toString('base64') }] };
-        }
+        const link = new URL('/admin.html', site || `http://localhost:${port}`);
+        link.searchParams.set('tag', booking.day);
+        link.searchParams.set('anfrage', booking.id);
+        link.searchParams.set('aktion', 'zusage');
+        const email = createBookingEmail({ ...details, approvalLink: link.href });
+        const pdf = await createBookingReceipt({ ...details, pending: true });
+        const options = { html: email.html, attachments: [{ filename: `KuH-Anfragebeleg-${ref}.pdf`, content: Buffer.from(pdf).toString('base64') }] };
         const addressHash = createHash('sha256').update(address).digest('hex').slice(0, 16);
-        const sent = await sendEmail(saved, address, subject, text, `kuh-${booking.approval_status}/${booking.id}/${addressHash}`, options);
-        if (sent) {
-            await db.query(pending ? 'UPDATE bookings SET request_email_sent=true WHERE id=$1'
-                : 'UPDATE bookings SET email_sent=true WHERE id=$1', [booking.id]);
-        }
+        const sent = await sendEmail(saved, address, subject, email.text, `kuh-pending/${booking.id}/${addressHash}`, options);
+        if (sent) await db.query('UPDATE bookings SET request_email_sent=true WHERE id=$1', [booking.id]);
         return sent;
     } catch (error) {
         console.error('Anfrage-E-Mail fehlgeschlagen:', error.message);
+        return false;
+    }
+}
+
+async function notifyNegativeDecision(booking, saved) {
+    const rejected = booking.approval_status === 'rejected';
+    const sentColumn = rejected ? 'email_sent' : 'cancellation_email_sent';
+    if (booking[sentColumn]) return true;
+    if (!booking.email) return false;
+    const { reference, room, date, time } = bookingDetails(booking);
+    const reason = rejected ? booking.rejection_reason : booking.cancellation_reason;
+    const subject = rejected ? `Deine KuH-Anfrage ${reference} wurde abgelehnt` : `Deine KuH-Buchung ${reference} wurde storniert`;
+    const body = [subject, '', `${room} · ${date} · ${time} (Ortszeit)`, '',
+        ...(reason ? ['Begründung des KuH-Teams:', reason, ''] : []),
+        `Bei Rückfragen erreichst du das KuH-Team unter ${kuhEmail}.`].join('\n');
+    const addressHash = createHash('sha256').update(booking.email).digest('hex').slice(0, 16);
+    const key = booking.decision_email_id ? `kuh-decision/${booking.decision_email_id}` : `kuh-rejected/${booking.id}/${addressHash}`;
+    try {
+        const sent = await sendEmail(saved, booking.email, subject, body, key);
+        if (sent) await db.query(`UPDATE bookings SET ${sentColumn}=true WHERE id=$1 AND decision_email_id IS NOT DISTINCT FROM $2::uuid`,
+            [booking.id, booking.decision_email_id]);
+        return sent;
+    } catch (error) {
+        console.error('KuH-Absage per E-Mail fehlgeschlagen:', error.message);
         return false;
     }
 }
@@ -535,18 +553,34 @@ const monthBookingFilters = {
     booked: "NOT cancelled AND approval_status <> 'pending'",
     unpaid: "NOT cancelled AND NOT paid AND approval_status <> 'pending'",
     cancelled: "cancelled AND approval_status <> 'rejected'",
+    rejected: "approval_status = 'rejected'",
     pending: "approval_status = 'pending' AND contact_deleted_at IS NULL"
 };
 const adminBookingColumns = `id, room, start_hour, hours, name, email, cents, cancelled, paid, email_sent, approval_status,
-    request_email_sent, contact_deleted_at IS NOT NULL AS contact_deleted, payment_email_sent`;
+    request_email_sent, contact_deleted_at IS NOT NULL AS contact_deleted, payment_email_sent,
+    rejection_reason, cancellation_reason, cancellation_email_sent, decision_email_id IS NOT NULL AS has_decision_email`;
+const bookingCounts = Object.entries(monthBookingFilters)
+    .map(([key, filter]) => `COUNT(*) FILTER (WHERE ${filter})::int AS ${key}`).join(', ');
 
 app.get('/api/admin/month', async (req, res) => {
     const [start, end] = monthRange(req.query.month);
     const [times, bookings] = await Promise.all([
         db.query(`SELECT day::text, COUNT(*)::int AS free FROM slots
                   WHERE day >= $1 AND day < $2 AND booking_id IS NULL GROUP BY day ORDER BY day`, [start, end]),
-        db.query(`SELECT day::text, ${Object.entries(monthBookingFilters).map(([key, filter]) => `COUNT(*) FILTER (WHERE ${filter})::int AS ${key}`).join(', ')}
+        db.query(`SELECT day::text, ${bookingCounts}
                   FROM bookings WHERE day >= $1 AND day < $2 GROUP BY day ORDER BY day`, [start, end])
+    ]);
+    res.json({ times: times.rows, bookings: bookings.rows });
+});
+app.get('/api/admin/year', async (req, res) => {
+    const year = req.query.year;
+    if (typeof year !== 'string' || !/^20\d{2}$/.test(year)) fail(400, 'Bitte ein gültiges Jahr wählen.');
+    const range = [`${year}-01-01`, `${Number(year) + 1}-01-01`];
+    const [times, bookings] = await Promise.all([
+        db.query(`SELECT EXTRACT(MONTH FROM day)::int AS month, COUNT(*)::int AS free FROM slots
+            WHERE day >= $1 AND day < $2 AND booking_id IS NULL GROUP BY 1`, range),
+        db.query(`SELECT EXTRACT(MONTH FROM day)::int AS month, ${bookingCounts} FROM bookings
+            WHERE day >= $1 AND day < $2 GROUP BY 1`, range)
     ]);
     res.json({ times: times.rows, bookings: bookings.rows });
 });
@@ -616,30 +650,48 @@ app.post('/api/admin/slots', async (req, res) => {
 app.post('/api/admin/bookings/:id', async (req, res) => {
     const { id } = req.params;
     const action = req.body?.action;
-    if (!uuid.test(id) || !['cancel', 'paid', 'unpaid', 'approve', 'reject', 'retry-mail', 'retry-payment-mail'].includes(action)) fail(400, 'Ungültige Buchungsaktion.');
-    const reason = req.body?.reason;
-    if (action === 'reject' && reason !== undefined && (typeof reason !== 'string' || reason.trim().length > 500)) {
+    if (!uuid.test(id) || !['cancel', 'paid', 'unpaid', 'approve', 'reject', 'retry-mail', 'retry-payment-mail', 'correct-reason'].includes(action)) fail(400, 'Ungültige Buchungsaktion.');
+    const rawReason = req.body?.reason;
+    if (['reject', 'cancel', 'correct-reason'].includes(action) && rawReason !== undefined && (typeof rawReason !== 'string' || rawReason.trim().length > 500)) {
         fail(400, 'Die Begründung darf höchstens 500 Zeichen haben.');
     }
+    const reason = typeof rawReason === 'string' ? rawReason.trim() || null : null;
     const booking = await transaction(async client => {
         const { rows } = await client.query('SELECT *, day::text AS day FROM bookings WHERE id=$1 FOR UPDATE', [id]);
         if (!rows.length) fail(404, 'Buchung nicht gefunden.');
         const current = rows[0];
         if (current.contact_deleted_at && !['paid', 'unpaid'].includes(action)) fail(409, 'Die Kontaktdaten zu diesem Termin wurden gelöscht.');
         if (action === 'retry-mail') {
-            if (current.cancelled && current.approval_status !== 'rejected') fail(409, 'Für diese stornierte Buchung gibt es keine E-Mail zum Nachsenden.');
+            if (current.cancelled && current.approval_status !== 'rejected' && !current.decision_email_id) fail(409, 'Für diese stornierte Buchung gibt es keine E-Mail zum Nachsenden.');
             return current;
+        }
+        if (action === 'correct-reason') {
+            if (!current.cancelled) fail(409, 'Diese Buchung wurde weder abgelehnt noch storniert.');
+            const rejected = current.approval_status === 'rejected';
+            const reasonColumn = rejected ? 'rejection_reason' : 'cancellation_reason';
+            const sentColumn = rejected ? 'email_sent' : 'cancellation_email_sent';
+            if (current[reasonColumn] === reason && (rejected || current.decision_email_id)) return current;
+            const decisionEmailId = randomUUID();
+            await client.query(`UPDATE bookings SET ${reasonColumn}=$2, ${sentColumn}=false, decision_email_id=$3 WHERE id=$1`, [id, reason, decisionEmailId]);
+            return { ...current, [reasonColumn]: reason, [sentColumn]: false, decision_email_id: decisionEmailId };
         }
         if (action === 'approve' || action === 'reject') {
             const state = action === 'approve' ? 'approved' : 'rejected';
-            if (current.approval_status === state) return current;
+            if (current.approval_status === state && !current.cancelled) return current;
+            if (action === 'reject' && current.approval_status === 'rejected') {
+                if (current.rejection_reason === reason) return current;
+                fail(409, 'Diese Anfrage ist bereits abgelehnt. Nutze „Begründung korrigieren“, um einen neuen Text zu senden.');
+            }
             if (current.approval_status !== 'pending') fail(409, 'Diese Anfrage wurde bereits entschieden.');
             if (state === 'approved') ensureFuture(current.day, current.start_hour);
-            const rejectionReason = state === 'rejected' ? reason?.trim() || null : null;
-            await client.query('UPDATE bookings SET approval_status=$2, cancelled=$3, rejection_reason=$4 WHERE id=$1', [id, state, state === 'rejected', rejectionReason]);
+            const rejectionReason = state === 'rejected' ? reason : null;
+            const decisionEmailId = state === 'rejected' ? randomUUID() : null;
+            await client.query('UPDATE bookings SET approval_status=$2, cancelled=$3, rejection_reason=$4, decision_email_id=$5 WHERE id=$1',
+                [id, state, state === 'rejected', rejectionReason, decisionEmailId]);
             if (state === 'rejected') await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
-            return { ...current, approval_status: state, cancelled: state === 'rejected', rejection_reason: rejectionReason };
+            return { ...current, approval_status: state, cancelled: state === 'rejected', rejection_reason: rejectionReason, decision_email_id: decisionEmailId };
         }
+        if (action === 'cancel' && current.cancelled && current.approval_status !== 'rejected' && current.decision_email_id && current.cancellation_reason === reason) return current;
         if (current.cancelled || current.approval_status === 'pending') fail(409, 'Diese Buchung ist nicht aktiv.');
         if (action === 'paid' || action === 'retry-payment-mail') {
             if (action === 'retry-payment-mail' && !current.paid) fail(409, 'Für diese Buchung wurde noch keine Zahlung verbucht.');
@@ -652,8 +704,10 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
         }
         if (action === 'cancel') {
             if (rows[0].paid) fail(409, 'Bitte zuerst die Zahlung erstatten und den Zahlungsstatus zurücksetzen.');
-            await client.query('UPDATE bookings SET cancelled=true WHERE id=$1', [id]);
+            const decisionEmailId = randomUUID();
+            await client.query('UPDATE bookings SET cancelled=true, cancellation_reason=$2, decision_email_id=$3 WHERE id=$1', [id, reason, decisionEmailId]);
             await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
+            return { ...current, cancelled: true, cancellation_reason: reason, decision_email_id: decisionEmailId };
         } else {
             await client.query('UPDATE bookings SET paid=false, payment_email_id=NULL, payment_email_sent=false WHERE id=$1', [id]);
         }

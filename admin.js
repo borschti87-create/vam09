@@ -22,16 +22,22 @@ const monthTotals = document.querySelector('#admin-month-totals');
 const monthList = document.querySelector('#admin-month-list');
 const monthListTitle = document.querySelector('#admin-month-list-title');
 const monthListItems = document.querySelector('#admin-month-list-items');
-const monthLabels = { free: 'Freie Stunden', booked: 'Buchungen', unpaid: 'Unbezahlt', cancelled: 'Storniert', pending: 'Offene Anfragen' };
+const monthLabels = { free: 'Freie Stunden', booked: 'Buchungen', unpaid: 'Unbezahlt', cancelled: 'Storniert', rejected: 'Abgelehnt', pending: 'Offene Anfragen' };
 const rejectionDialog = document.querySelector('#admin-rejection');
 const rejectionForm = document.querySelector('#admin-rejection-form');
 const rejectionStatus = document.querySelector('#admin-rejection-status');
+const yearOverview = document.querySelector('#admin-jahr');
+const yearInput = document.querySelector('#admin-year');
+const yearMonths = document.querySelector('#admin-year-months');
+const yearStatus = document.querySelector('#admin-year-status');
 const dateLabel = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full', timeZone: 'UTC' });
 const monthLabel = new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 let monthRequest;
 let monthListRequest;
 let monthCategory;
 let rejectionBooking;
+let decisionAction;
+let yearRequest;
 let canSendTest = false;
 const rooms = { proberaum: 'KuH-Proberaum', werkstatt: 'KuH-DIY-Werkstatt' };
 const euro = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
@@ -63,6 +69,9 @@ function showLogin() {
     loadRequest?.abort();
     monthRequest?.abort();
     monthListRequest?.abort();
+    yearRequest?.abort();
+    yearMonths.replaceChildren();
+    yearOverview.open = false;
     monthCategory = undefined;
     monthList.hidden = true;
     monthListItems.replaceChildren();
@@ -103,11 +112,17 @@ function bookingAction(booking, label, action, confirmText) {
     button.type = 'button';
     button.className = 'button button-small button-line';
     button.addEventListener('click', () => {
-        if (action === 'reject') {
+        if (['reject', 'cancel', 'correct-reason'].includes(action)) {
             rejectionBooking = booking;
+            decisionAction = action;
             rejectionForm.reset();
             rejectionStatus.textContent = '';
             document.querySelector('#admin-rejection-context').textContent = `${booking.reference} · ${rooms[booking.room]}`;
+            const titles = { reject: 'Anfrage ablehnen', cancel: 'Buchung stornieren', 'correct-reason': 'Begründung korrigieren' };
+            const labels = { reject: 'Ablehnen und E-Mail senden', cancel: 'Stornieren und E-Mail senden', 'correct-reason': 'Korrektur per E-Mail senden' };
+            document.querySelector('#admin-rejection-title').textContent = titles[action];
+            rejectionSubmit.textContent = labels[action];
+            if (action === 'correct-reason') rejectionForm.elements.reason.value = booking.rejection_reason ?? booking.cancellation_reason ?? '';
             rejectionDialog.showModal();
         } else if (!confirmText || window.confirm(confirmText)) {
             performBookingAction(booking, { action }, button);
@@ -129,12 +144,14 @@ async function performBookingAction(booking, payload, button, errorStatus = mess
                 : result.emailSent ? 'Zahlung verbucht und per E-Mail bestätigt.' : 'Zahlung verbucht.';
         } else if (action === 'retry-mail') {
             message.textContent = result.emailSent ? 'E-Mail verschickt.' : 'E-Mail konnte nicht verschickt werden.';
+        } else if (['reject', 'cancel', 'correct-reason'].includes(action)) {
+            message.textContent = result.emailSent ? 'Gespeichert und per E-Mail mitgeteilt.' : 'Gespeichert. Die E-Mail konnte nicht verschickt werden.';
         } else {
             message.textContent = result.emailSent === false
                 ? 'Entscheidung gespeichert. Die E-Mail konnte nicht verschickt werden.'
                 : 'Buchung aktualisiert.';
         }
-        await Promise.all([load(), loadMonth(), loadRequests()]);
+        await Promise.all([load(), loadMonth(), loadRequests(), loadYear()]);
         return true;
     } catch (error) {
         if (errorStatus === message || error.status === 401) showError(error);
@@ -155,8 +172,8 @@ rejectionDialog.addEventListener('cancel', event => {
 rejectionForm.addEventListener('submit', async event => {
     event.preventDefault();
     rejectionStatus.textContent = '';
-    const rejected = await performBookingAction(rejectionBooking, { action: 'reject', reason: rejectionForm.elements.reason.value }, event.submitter, rejectionStatus);
-    if (rejected) {
+    const saved = await performBookingAction(rejectionBooking, { action: decisionAction, reason: rejectionForm.elements.reason.value }, event.submitter, rejectionStatus);
+    if (saved) {
         rejectionDialog.close();
         if (!monthList.hidden) monthListTitle.focus();
         else document.querySelector('#admin-bookings-title').focus();
@@ -179,6 +196,12 @@ function displayBooking(booking) {
         text('p', `${booking.reference} · ${status} · ${euro.format(booking.cents / 100)}`),
         text('p', booking.contact_deleted ? 'Kontaktdaten nach Ablauf der Löschfrist entfernt.' : `${booking.name} · ${booking.email}`)
     );
+    const reason = rejected ? booking.rejection_reason : booking.cancellation_reason;
+    if (reason) {
+        const caption = text('p', `Begründung: ${reason}`);
+        caption.className = 'admin-decision-reason';
+        card.append(caption);
+    }
     const actions = document.createElement('div');
     actions.className = 'admin-actions';
     if (pending && !booking.contact_deleted) {
@@ -192,12 +215,15 @@ function displayBooking(booking) {
                 ? bookingAction(booking, 'Zahlungsstatus zurücksetzen', 'unpaid', 'Hast du die Zahlung bereits erstattet oder möchtest du einen Erfassungsfehler korrigieren?')
                 : bookingAction(booking, 'Zahlung verbuchen', 'paid')
         );
-        if (!booking.contact_deleted) actions.append(bookingAction(booking, 'Stornieren', 'cancel', 'Termin stornieren und die Stunden wieder freigeben? Bitte informiere die buchende Person.'));
+        if (!booking.contact_deleted) actions.append(bookingAction(booking, 'Stornieren', 'cancel'));
         if (booking.paid && !booking.payment_email_sent && !booking.contact_deleted) {
             actions.append(bookingAction(booking, 'Zahlungsbestätigung senden', 'retry-payment-mail'));
         }
     }
-    if (!booking.contact_deleted && (pending ? !booking.request_email_sent : (rejected || !booking.cancelled) && !booking.email_sent)) {
+    if (booking.cancelled && !booking.contact_deleted) actions.append(bookingAction(booking, 'Begründung korrigieren', 'correct-reason'));
+    const messageOutstanding = pending ? !booking.request_email_sent : !booking.email_sent;
+    const retryMail = booking.cancelled && !rejected ? booking.has_decision_email && !booking.cancellation_email_sent : messageOutstanding;
+    if (!booking.contact_deleted && retryMail) {
         actions.append(bookingAction(booking, 'E-Mail erneut versuchen', 'retry-mail'));
     }
     if (actions.childElementCount) card.append(actions);
@@ -272,7 +298,9 @@ async function showPanel() {
     if (/^20\d{2}-\d{2}-\d{2}$/.test(linkedDay)) schedule.elements.day.value = linkedDay;
     if (!schedule.elements.day.value) schedule.elements.day.value = today;
     monthInput.value = schedule.elements.day.value.slice(0, 7);
+    yearInput.value = monthInput.value.slice(0, 4);
     updateRange();
+    if (location.hash === '#admin-jahr') yearOverview.open = true;
     await Promise.all([load(), loadMonth(), loadSettings(), loadRequests()]);
     if (!linkedApproval.hidden) document.querySelector('#admin-zusage-titel').focus();
     else document.getElementById(`buchung-${deepLink.get('anfrage')}`)?.focus();
@@ -359,7 +387,7 @@ async function loadMonthList(focus = false) {
     }
 }
 
-async function loadMonth() {
+async function loadMonth(focusList = false) {
     if (!monthInput.validity.valid) return;
     monthRequest?.abort();
     const request = new AbortController();
@@ -403,13 +431,79 @@ async function loadMonth() {
         }));
         renderMonth(month, all);
         monthStatus.textContent = all.size ? '' : 'Für diesen Monat gibt es noch keine Zeiten oder Buchungen.';
-        await loadMonthList();
+        await loadMonthList(focusList === true);
     } catch (error) {
         if (request.signal.aborted) return;
         monthStatus.textContent = '';
         showError(error);
     }
 }
+
+async function loadYear() {
+    if (!yearOverview.open || !yearInput.validity.valid) return;
+    yearRequest?.abort();
+    const request = new AbortController();
+    yearRequest = request;
+    const year = yearInput.value;
+    document.querySelector('#admin-year-prev').disabled = Number(year) <= Number(yearInput.min);
+    document.querySelector('#admin-year-next').disabled = Number(year) >= Number(yearInput.max);
+    yearStatus.textContent = 'Jahr wird geladen …';
+    try {
+        const result = await api(`/api/admin/year?${new URLSearchParams({ year })}`, undefined, request.signal);
+        if (request.signal.aborted) return;
+        const months = new Map(result.times.map(item => [item.month, item]));
+        for (const item of result.bookings) months.set(item.month, { ...months.get(item.month), ...item });
+        const cards = Array.from({ length: 12 }, (_, index) => {
+            const month = `${year}-${String(index + 1).padStart(2, '0')}`;
+            const label = monthLabel.format(new Date(`${month}-01`));
+            const counts = months.get(index + 1) ?? {};
+            const card = document.createElement('article');
+            card.className = 'calendar-panel';
+            const metrics = document.createElement('dl');
+            metrics.className = 'admin-metrics';
+            for (const [category, categoryLabel] of Object.entries(monthLabels)) {
+                const count = counts[category] ?? 0;
+                const button = text('button', count);
+                button.type = 'button';
+                button.setAttribute('aria-label', `${label}, ${categoryLabel}: ${count}`);
+                button.addEventListener('click', () => {
+                    monthInput.value = month;
+                    monthCategory = category;
+                    loadMonth(true);
+                });
+                const value = document.createElement('dd');
+                value.append(button);
+                const entry = document.createElement('div');
+                entry.append(text('dt', categoryLabel), value);
+                metrics.append(entry);
+            }
+            card.append(text('h3', label), metrics);
+            return card;
+        });
+        yearMonths.replaceChildren(...cards);
+        yearStatus.textContent = '';
+    } catch (error) {
+        if (request.signal.aborted) return;
+        if (error.status === 401) showError(error);
+        else yearStatus.textContent = 'Die Jahresübersicht konnte nicht geladen werden.';
+    }
+}
+
+function moveYear(offset) {
+    const year = (yearInput.valueAsNumber || Number(today.slice(0, 4))) + offset;
+    if (year < Number(yearInput.min) || year > Number(yearInput.max)) return;
+    yearInput.value = year;
+    loadYear();
+}
+
+document.querySelector('#admin-year-link').addEventListener('click', () => { yearOverview.open = true; });
+yearOverview.addEventListener('toggle', () => {
+    if (yearOverview.open) loadYear();
+    else yearRequest?.abort();
+});
+yearInput.addEventListener('change', loadYear);
+document.querySelector('#admin-year-prev').addEventListener('click', () => moveYear(-1));
+document.querySelector('#admin-year-next').addEventListener('click', () => moveYear(1));
 
 function moveMonth(direction) {
     const target = new Date(`${monthInput.value || today.slice(0, 7)}-01`);
@@ -544,7 +638,7 @@ schedule.addEventListener('submit', async event => {
         slotStatus.textContent = changedHours
             ? `${changedHours} ${hoursLabel} an ${changedDays} ${daysLabel} ${open ? 'freigegeben' : 'gesperrt'}.`
             : 'Keine Zeiten geändert.';
-        await Promise.all([load(), loadMonth()]);
+        await Promise.all([load(), loadMonth(), loadYear()]);
     } catch (error) {
         if (error.status === 401) showError(error);
         else slotStatus.textContent = error.status ? error.message : 'Die Zeiten konnten nicht gespeichert werden.';
