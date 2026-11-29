@@ -300,7 +300,6 @@ async function showPanel() {
     monthInput.value = schedule.elements.day.value.slice(0, 7);
     yearInput.value = monthInput.value.slice(0, 4);
     updateRange();
-    if (location.hash === '#admin-jahr') yearOverview.open = true;
     await Promise.all([load(), loadMonth(), loadSettings(), loadRequests()]);
     if (!linkedApproval.hidden) document.querySelector('#admin-zusage-titel').focus();
     else document.getElementById(`buchung-${deepLink.get('anfrage')}`)?.focus();
