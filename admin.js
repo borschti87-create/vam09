@@ -19,8 +19,19 @@ const settingsStatus = document.querySelector('#admin-settings-status');
 const testStatus = document.querySelector('#admin-test-status');
 const monthDays = document.querySelector('#admin-month-days');
 const monthTotals = document.querySelector('#admin-month-totals');
+const monthList = document.querySelector('#admin-month-list');
+const monthListTitle = document.querySelector('#admin-month-list-title');
+const monthListItems = document.querySelector('#admin-month-list-items');
+const monthLabels = { free: 'Freie Stunden', booked: 'Buchungen', unpaid: 'Unbezahlt', cancelled: 'Storniert', pending: 'Offene Anfragen' };
+const rejectionDialog = document.querySelector('#admin-rejection');
+const rejectionForm = document.querySelector('#admin-rejection-form');
+const rejectionStatus = document.querySelector('#admin-rejection-status');
 const dateLabel = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full', timeZone: 'UTC' });
+const monthLabel = new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 let monthRequest;
+let monthListRequest;
+let monthCategory;
+let rejectionBooking;
 let canSendTest = false;
 const rooms = { proberaum: 'KuH-Proberaum', werkstatt: 'KuH-DIY-Werkstatt' };
 const euro = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
@@ -51,6 +62,11 @@ async function api(path, data, signal) {
 function showLogin() {
     loadRequest?.abort();
     monthRequest?.abort();
+    monthListRequest?.abort();
+    monthCategory = undefined;
+    monthList.hidden = true;
+    monthListItems.replaceChildren();
+    if (rejectionDialog.open) rejectionDialog.close();
     settingsForm.reset();
     settingsForm.querySelector('button').disabled = true;
     settingsForm.querySelectorAll('fieldset').forEach(fieldset => { fieldset.disabled = true; });
@@ -86,45 +102,80 @@ function bookingAction(booking, label, action, confirmText) {
     const button = text('button', label);
     button.type = 'button';
     button.className = 'button button-small button-line';
-    button.addEventListener('click', async () => {
-        if (confirmText && !window.confirm(confirmText)) return;
-        button.disabled = true;
-        try {
-            const result = await api(`/api/admin/bookings/${booking.id}`, { action });
-            if (action === 'retry-payment-mail') {
-                message.textContent = result.emailSent ? 'Zahlungsbestätigung verschickt.' : 'Zahlungsbestätigung konnte nicht verschickt werden. Prüfe den regulären Mailversand.';
-            } else if (action === 'paid') {
-                message.textContent = result.emailSent === false
-                    ? 'Zahlung verbucht. Die Bestätigung konnte nicht per E-Mail verschickt werden.'
-                    : result.emailSent ? 'Zahlung verbucht und per E-Mail bestätigt.' : 'Zahlung verbucht.';
-            } else if (action === 'retry-mail') {
-                message.textContent = result.emailSent ? 'E-Mail verschickt.' : 'E-Mail konnte nicht verschickt werden.';
-            } else {
-                message.textContent = result.emailSent === false
-                    ? 'Entscheidung gespeichert. Die E-Mail konnte nicht verschickt werden.'
-                    : 'Buchung aktualisiert.';
-            }
-            await Promise.all([load(), loadMonth(), loadRequests()]);
-        } catch (error) {
-            showError(error);
-            button.disabled = false;
+    button.addEventListener('click', () => {
+        if (action === 'reject') {
+            rejectionBooking = booking;
+            rejectionForm.reset();
+            rejectionStatus.textContent = '';
+            document.querySelector('#admin-rejection-context').textContent = `${booking.reference} · ${rooms[booking.room]}`;
+            rejectionDialog.showModal();
+        } else if (!confirmText || window.confirm(confirmText)) {
+            performBookingAction(booking, { action }, button);
         }
     });
     return button;
 }
 
+async function performBookingAction(booking, payload, button, errorStatus = message) {
+    const { action } = payload;
+    button.disabled = true;
+    try {
+        const result = await api(`/api/admin/bookings/${booking.id}`, payload);
+        if (action === 'retry-payment-mail') {
+            message.textContent = result.emailSent ? 'Zahlungsbestätigung verschickt.' : 'Zahlungsbestätigung konnte nicht verschickt werden. Prüfe den regulären Mailversand.';
+        } else if (action === 'paid') {
+            message.textContent = result.emailSent === false
+                ? 'Zahlung verbucht. Die Bestätigung konnte nicht per E-Mail verschickt werden.'
+                : result.emailSent ? 'Zahlung verbucht und per E-Mail bestätigt.' : 'Zahlung verbucht.';
+        } else if (action === 'retry-mail') {
+            message.textContent = result.emailSent ? 'E-Mail verschickt.' : 'E-Mail konnte nicht verschickt werden.';
+        } else {
+            message.textContent = result.emailSent === false
+                ? 'Entscheidung gespeichert. Die E-Mail konnte nicht verschickt werden.'
+                : 'Buchung aktualisiert.';
+        }
+        await Promise.all([load(), loadMonth(), loadRequests()]);
+        return true;
+    } catch (error) {
+        if (errorStatus === message || error.status === 401) showError(error);
+        else errorStatus.textContent = error.status ? error.message : 'Der Buchungsserver konnte nicht erreicht werden.';
+        return false;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+const rejectionSubmit = rejectionForm.querySelector('button[type="submit"]');
+document.querySelector('#admin-rejection-cancel').addEventListener('click', () => {
+    if (!rejectionSubmit.disabled) rejectionDialog.close();
+});
+rejectionDialog.addEventListener('cancel', event => {
+    if (rejectionSubmit.disabled) event.preventDefault();
+});
+rejectionForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    rejectionStatus.textContent = '';
+    const rejected = await performBookingAction(rejectionBooking, { action: 'reject', reason: rejectionForm.elements.reason.value }, event.submitter, rejectionStatus);
+    if (rejected) {
+        rejectionDialog.close();
+        if (!monthList.hidden) monthListTitle.focus();
+        else document.querySelector('#admin-bookings-title').focus();
+    }
+});
+
 function displayBooking(booking) {
     const card = document.createElement('article');
     card.className = 'admin-booking';
-    card.id = `buchung-${booking.id}`;
+    if (!booking.day) card.id = `buchung-${booking.id}`;
     card.tabIndex = -1;
     const paymentStatus = booking.paid ? 'bezahlt' : 'unbezahlt';
     const pending = booking.approval_status === 'pending';
     const rejected = booking.approval_status === 'rejected';
     const status = pending ? (booking.contact_deleted ? 'Anfrage abgelaufen' : 'Anfrage offen')
         : rejected ? 'Anfrage abgelehnt' : booking.cancelled ? 'Storniert' : `Bestätigt · ${paymentStatus}`;
+    const date = booking.day ? `${dateLabel.format(new Date(booking.day))} · ` : '';
     card.append(
-        text('h3', `${hourLabel(booking.start_hour)}–${hourLabel(booking.start_hour + booking.hours)} · ${rooms[booking.room]}`),
+        text('h3', `${date}${hourLabel(booking.start_hour)}–${hourLabel(booking.start_hour + booking.hours)} · ${rooms[booking.room]}`),
         text('p', `${booking.reference} · ${status} · ${euro.format(booking.cents / 100)}`),
         text('p', booking.contact_deleted ? 'Kontaktdaten nach Ablauf der Löschfrist entfernt.' : `${booking.name} · ${booking.email}`)
     );
@@ -133,7 +184,7 @@ function displayBooking(booking) {
     if (pending && !booking.contact_deleted) {
         actions.append(
             bookingAction(booking, 'Zusage erteilen', 'approve'),
-            bookingAction(booking, 'Anfrage ablehnen', 'reject', 'Anfrage ablehnen und die vorgemerkten Stunden freigeben?')
+            bookingAction(booking, 'Anfrage ablehnen', 'reject')
         );
     } else if (!pending && !booking.cancelled) {
         actions.append(
@@ -270,6 +321,44 @@ function renderMonth(month, entries) {
     markSelectedDay();
 }
 
+async function loadMonthList(focus = false) {
+    monthListRequest?.abort();
+    if (!monthCategory || !monthInput.validity.valid) return;
+    const request = new AbortController();
+    monthListRequest = request;
+    const month = monthInput.value;
+    const category = monthCategory;
+    monthList.hidden = false;
+    monthListTitle.textContent = `${monthLabels[category]} · ${monthLabel.format(new Date(`${month}-01`))}`;
+    monthListItems.replaceChildren(text('p', 'Liste wird geladen …'));
+    if (focus) monthListTitle.focus();
+    try {
+        const result = await api(`/api/admin/month/details?${new URLSearchParams({ month, category })}`, undefined, request.signal);
+        if (request.signal.aborted) return;
+        const entries = category === 'free' ? result.hours.map(entry => {
+            const item = document.createElement('article');
+            const button = text('button', 'Tag im Kalender öffnen');
+            button.type = 'button';
+            button.className = 'button button-small button-line';
+            button.addEventListener('click', () => {
+                schedule.elements.day.value = entry.day;
+                schedule.elements.until.value = '';
+                schedule.elements.room.value = entry.room;
+                schedule.elements.day.dispatchEvent(new Event('change'));
+                schedule.elements.day.focus();
+            });
+            item.append(text('h3', `${dateLabel.format(new Date(entry.day))} · ${rooms[entry.room]}`),
+                text('p', entry.hours.map(hourLabel).join(' · ')), button);
+            return item;
+        }) : result.bookings.map(displayBooking);
+        monthListItems.replaceChildren(...(entries.length ? entries : [text('p', 'Keine Einträge in dieser Kategorie.')]));
+    } catch (error) {
+        if (request.signal.aborted) return;
+        if (error.status === 401) showError(error);
+        else monthListItems.replaceChildren(text('p', 'Die Liste konnte nicht geladen werden.'));
+    }
+}
+
 async function loadMonth() {
     if (!monthInput.validity.valid) return;
     monthRequest?.abort();
@@ -280,6 +369,8 @@ async function loadMonth() {
     nextMonth.disabled = month >= monthInput.max;
     if (monthDays.dataset.month !== month) {
         monthDays.dataset.month = month;
+        monthListRequest?.abort();
+        monthList.hidden = true;
         monthTotals.replaceChildren();
         renderMonth(month, new Map());
     }
@@ -287,20 +378,32 @@ async function loadMonth() {
     try {
         const result = await api(`/api/admin/month?${new URLSearchParams({ month })}`, undefined, request.signal);
         if (request.signal.aborted) return;
-        const all = new Map(result.times.map(item => [item.day, {free: item.free, booked: 0, unpaid: 0, cancelled: 0}]));
+        const all = new Map(result.times.map(item => [item.day, {free: item.free}]));
         for (const item of result.bookings) {
-            all.set(item.day, {free: 0, ...all.get(item.day), booked: item.booked, unpaid: item.unpaid, cancelled: item.cancelled});
+            all.set(item.day, { ...all.get(item.day), ...item });
         }
-        const totals = {free: 0, booked: 0, unpaid: 0, cancelled: 0};
-        for (const entry of all.values()) for (const key of Object.keys(totals)) totals[key] += entry[key];
-        const labels = { free: 'Freie Stunden', booked: 'Buchungen', unpaid: 'Unbezahlt', cancelled: 'Storniert' };
-        monthTotals.replaceChildren(...Object.entries(labels).map(([key, label]) => {
+        monthTotals.replaceChildren(...Object.entries(monthLabels).map(([key, label]) => {
+            const count = [...all.values()].reduce((total, entry) => total + (entry[key] ?? 0), 0);
+            const button = text('button', count);
+            button.type = 'button';
+            button.dataset.category = key;
+            button.setAttribute('aria-label', `${label}: ${count}`);
+            button.setAttribute('aria-controls', monthList.id);
+            button.setAttribute('aria-pressed', String(monthCategory === key));
+            button.addEventListener('click', () => {
+                monthCategory = key;
+                for (const item of monthTotals.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+                loadMonthList(true);
+            });
+            const value = document.createElement('dd');
+            value.append(button);
             const card = document.createElement('div');
-            card.append(text('dt', label), text('dd', totals[key]));
+            card.append(text('dt', label), value);
             return card;
         }));
         renderMonth(month, all);
         monthStatus.textContent = all.size ? '' : 'Für diesen Monat gibt es noch keine Zeiten oder Buchungen.';
+        await loadMonthList();
     } catch (error) {
         if (request.signal.aborted) return;
         monthStatus.textContent = '';

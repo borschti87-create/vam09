@@ -19,16 +19,17 @@ test('Löschfrist beginnt am Terminende und erhält die Zahlungsdaten', async ()
     try {
         await db.exec(`
             CREATE TABLE bookings (id integer, day date, start_hour integer, hours integer,
-                name text NOT NULL, email text NOT NULL, contact_deleted_at timestamptz, cents integer, paid boolean);
+                name text NOT NULL, email text NOT NULL, contact_deleted_at timestamptz, cents integer, paid boolean, rejection_reason text);
             INSERT INTO bookings VALUES
-                (1, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 35, 23, 1, 'Alt', 'alt@example.invalid', NULL, 500, true),
-                (2, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 20, 23, 1, 'Neu', 'neu@example.invalid', NULL, 800, false),
-                (3, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date + 45, 23, 1, 'Geplant', 'geplant@example.invalid', NULL, 500, false);
+                (1, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 35, 23, 1, 'Alt', 'alt@example.invalid', NULL, 500, true, 'Alt'),
+                (2, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date - 20, 23, 1, 'Neu', 'neu@example.invalid', NULL, 800, false, 'Neu'),
+                (3, (CURRENT_TIMESTAMP AT TIME ZONE 'Europe/Berlin')::date + 45, 23, 1, 'Geplant', 'geplant@example.invalid', NULL, 500, false, NULL);
         `);
         await deleteExpiredBookingContacts(db);
-        const { rows } = await db.query('SELECT id, name, email, contact_deleted_at, cents, paid FROM bookings ORDER BY id');
+        const { rows } = await db.query('SELECT id, name, email, contact_deleted_at, cents, paid, rejection_reason FROM bookings ORDER BY id');
         assert.ok(rows[0].contact_deleted_at);
         assert.deepEqual([rows[0].name, rows[0].email, rows[0].cents, rows[0].paid], ['', '', 500, true]);
+        assert.deepEqual(rows.map(row => row.rejection_reason), [null, 'Neu', null]);
         assert.deepEqual(rows.slice(1).map(row => [row.email, row.contact_deleted_at]), [['neu@example.invalid', null], ['geplant@example.invalid', null]]);
         await deleteExpiredBookingContacts(db);
         assert.deepEqual((await db.query('SELECT contact_deleted_at FROM bookings WHERE id=1')).rows[0].contact_deleted_at, rows[0].contact_deleted_at);
@@ -41,9 +42,19 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const mockEmailProvider = `
         const original = globalThis.fetch;
         let paymentEmailKey;
+        let rejectionEmailRetried = false;
         globalThis.fetch = async (url, options) => {
             if (url !== 'https://api.resend.com/emails') return original(url, options);
             const data = JSON.parse(options.body);
+            if (data.subject.includes('wurde abgelehnt')) {
+                if (!data.text.includes('Der Raum wird an diesem Tag gewartet.') || data.to[0] !== 'booking@example.invalid') {
+                    return new Response(null, { status: 400 });
+                }
+                if (!rejectionEmailRetried) {
+                    rejectionEmailRetried = true;
+                    return new Response(null, { status: 503 });
+                }
+            }
             if (data.subject.startsWith('Neue KuH-')) {
                 const [attachment] = data.attachments ?? [];
                 const reference = data.subject.split(' ').at(-1);
@@ -181,8 +192,16 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.deepEqual((await api(`/api/availability?${urlQuery}`)).body.starts, []);
     assert.deepEqual((await api(calendar)).body.days, {});
     assert.deepEqual((await api(`/api/admin/month?month=${month}`, 'GET', undefined, true)).body, {
-        times: [{ day: tomorrow, free: 2 }], bookings: [{ day: tomorrow, booked: 1, unpaid: 1, cancelled: 0 }]
+        times: [{ day: tomorrow, free: 2 }], bookings: [{ day: tomorrow, booked: 1, unpaid: 1, cancelled: 0, pending: 0 }]
     });
+    const monthDetails = (category, selectedMonth = month, admin = true) =>
+        api(`/api/admin/month/details?month=${selectedMonth}&category=${category}`, 'GET', undefined, admin);
+    assert.equal((await monthDetails('free', month, false)).status, 401);
+    assert.equal((await monthDetails('invalid')).status, 400);
+    assert.deepEqual((await monthDetails('free')).body.hours, [{ day: tomorrow, room: 'proberaum', hours: [16, 19] }]);
+    for (const category of ['booked', 'unpaid']) {
+        assert.deepEqual((await monthDetails(category)).body.bookings.map(booking => booking.id), [successful.id]);
+    }
 
     const list = await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true);
     assert.equal(list.body.bookings.length, 1);
@@ -257,7 +276,12 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const candidatePath = `/api/admin/bookings/${candidate.id}`;
     assert.equal((await api(candidatePath, 'POST', { action: 'approve' })).status, 401);
     assert.equal((await api(candidatePath, 'POST', { action: 'paid' }, true)).status, 409);
-    assert.deepEqual((await api(candidatePath, 'POST', { action: 'reject' }, true)).body, { ok: true, emailSent: true });
+    const candidateMonth = candidate.day.slice(0, 7);
+    assert.deepEqual((await monthDetails('pending', candidateMonth)).body.bookings.map(booking => booking.id), [candidate.id]);
+    assert.equal((await api(candidatePath, 'POST', { action: 'reject', reason: 'x'.repeat(501) }, true)).status, 400);
+    assert.deepEqual((await api(candidatePath, 'POST', { action: 'reject', reason: 'Der Raum wird an diesem Tag gewartet.' }, true)).body, { ok: true, emailSent: false });
+    assert.deepEqual((await api(candidatePath, 'POST', { action: 'retry-mail' }, true)).body, { ok: true, emailSent: true });
+    assert.deepEqual((await monthDetails('pending', candidateMonth)).body.bookings, []);
     assert.equal((await api(candidatePath, 'POST', { action: 'approve' }, true)).status, 409);
     assert.deepEqual(await workshopHours(after(2)), [12]);
     const secondCandidate = { ...candidate, id: randomUUID() };

@@ -281,6 +281,15 @@ address { font-style: normal; }
 .admin-metrics > div { padding: .7rem 1rem; background: var(--salmon-light); border-radius: .7rem; }
 .admin-metrics dt { font-size: .9rem; }
 .admin-metrics dd { margin: 0; font-size: 1.6rem; font-weight: 800; }
+.admin-metrics button { border: 0; padding: 0 .3rem; background: transparent; color: var(--ink); font: inherit; text-decoration: underline; cursor: pointer; }
+.admin-metrics button[aria-pressed="true"] { border-radius: .3rem; color: var(--white); background: var(--ink); }
+#admin-month-list { margin-bottom: 1rem; }
+#admin-rejection { width: min(100% - 2rem, 30rem); border: 1px solid var(--rule); border-radius: var(--radius); padding: 1.4rem; background: var(--white); color: var(--ink); }
+#admin-rejection::backdrop { background: rgb(33 27 26 / .65); }
+#admin-rejection-form { grid-template-columns: 1fr; }
+#admin-rejection h2 { margin: 0; font-size: 1.7rem; }
+#admin-rejection p { margin: 0; }
+#admin-rejection textarea { min-width: 0; padding: .5rem; border: 1px solid var(--muted); border-radius: .45rem; font: inherit; resize: vertical; }
 .settings-panel { margin-top: 1rem; padding: 1rem; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--white); }
 .settings-panel fieldset + fieldset { margin-top: .9rem; }
 .settings-panel label:not(.toggle-label) { display: grid; grid-template-columns: minmax(0, 1fr); gap: .35rem; margin-bottom: .7rem; }

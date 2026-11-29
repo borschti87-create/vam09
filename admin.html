@@ -46,6 +46,10 @@
             <section id="admin-monat" aria-labelledby="admin-monat-titel">
                 <h2 id="admin-monat-titel">Monatsübersicht</h2>
                 <dl id="admin-month-totals" class="admin-metrics"></dl>
+                <section id="admin-month-list" class="calendar-panel" aria-labelledby="admin-month-list-title" hidden>
+                    <h3 id="admin-month-list-title" tabindex="-1"></h3>
+                    <div id="admin-month-list-items" aria-live="polite"></div>
+                </section>
                 <div class="admin-scheduling">
                     <div class="calendar-panel admin-calendar">
                         <div class="calendar-toolbar">
@@ -100,7 +104,7 @@
                     </form>
                 </div>
             </section>
-            <h2 id="admin-bookings-title">Buchungen am gewählten Tag</h2>
+            <h2 id="admin-bookings-title" tabindex="-1">Buchungen am gewählten Tag</h2>
             <div id="admin-bookings"></div>
             <section id="admin-einstellungen" aria-labelledby="admin-einstellungen-titel">
                 <h2 id="admin-einstellungen-titel">Zahlung und E-Mail</h2>
@@ -139,6 +143,21 @@
             </section>
         </div>
     </main>
+    <dialog id="admin-rejection" aria-labelledby="admin-rejection-title">
+        <form id="admin-rejection-form" class="booking-fields">
+            <h2 id="admin-rejection-title">Anfrage ablehnen</h2>
+            <p id="admin-rejection-context"></p>
+            <label>Begründung (optional)
+                <textarea name="reason" rows="4" maxlength="500" autofocus></textarea>
+            </label>
+            <p>Die Begründung wird der anfragenden Person per E-Mail geschickt.</p>
+            <div class="admin-actions">
+                <button type="submit" class="button button-dark">Ablehnen und E-Mail senden</button>
+                <button type="button" id="admin-rejection-cancel" class="button button-line">Abbrechen</button>
+            </div>
+            <p id="admin-rejection-status" class="feedback" role="alert"></p>
+        </form>
+    </dialog>
     <footer class="site-footer">
         <div class="shell footer-inner">
             <a href="index.html">Verein Aktiver Musiker 2009 e. V.</a>
