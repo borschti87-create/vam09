@@ -89,6 +89,14 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
                     attachment?.filename !== 'KuH-Buchungsbeleg-MUSTER.pdf' ||
                     !Buffer.from(attachment.content, 'base64').toString('ascii', 0, 5).startsWith('%PDF-')) return new Response(null, { status: 400 });
             } else if (data.attachments) return new Response(null, { status: 400 });
+            if (data.subject === 'KuH: Eingang deines Widerrufs' || data.subject === 'KuH: Neuer Widerruf') {
+                const team = data.subject === 'KuH: Neuer Widerruf';
+                const key = options.headers['Idempotency-Key'];
+                if (data.to[0] !== (team ? 'board@example.invalid' : 'booking@example.invalid') ||
+                    !key.startsWith('kuh-withdrawal/') || !key.endsWith(team ? '/team' : '/receipt') ||
+                    !data.text.includes('Eingang am ') || !data.text.includes('Hiermit widerrufe ich') ||
+                    !data.text.includes('Buchung: Testtermin')) return new Response(null, { status: 400 });
+            }
             if (data.subject.startsWith('KuH: Zahlung bestätigt')) {
                 const key = options.headers['Idempotency-Key'];
                 if (!key.startsWith('kuh-payment/') || !data.text.includes('8,00') ||
@@ -316,6 +324,21 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.deepEqual((await api('/api/admin/requests', 'GET', undefined, true)).body.requests, []);
     assert.match((await api('/api/bookings', 'POST', secondCandidate)).body.paypal, /TestVerein\/5\.00EUR$/);
     assert.deepEqual(await workshopHours(after(2)), []);
+
+    const withdrawal = { id: randomUUID(), name: 'Testperson', reference: 'Testtermin', email: 'booking@example.invalid' };
+    assert.equal((await fetch(origin + '/widerruf.html')).status, 200);
+    assert.equal((await api('/api/admin/withdrawals')).status, 401);
+    assert.equal((await api('/api/withdrawals', 'POST', { ...withdrawal, reference: '' })).status, 400);
+    const received = await api('/api/withdrawals', 'POST', withdrawal);
+    assert.equal(received.status, 200);
+    assert.equal(received.body.emailSent, true);
+    assert.match(received.body.receipt, /Buchung: Testtermin/);
+    assert.deepEqual((await api('/api/withdrawals', 'POST', withdrawal)).body, received.body);
+    assert.equal((await api('/api/withdrawals', 'POST', { ...withdrawal, name: 'Dritte Person' })).status, 409);
+    const openWithdrawals = await api('/api/admin/withdrawals', 'GET', undefined, true);
+    assert.deepEqual(openWithdrawals.body.withdrawals.map(row => row.id), [withdrawal.id]);
+    assert.equal((await api('/api/admin/withdrawals/' + withdrawal.id, 'POST', {}, true)).status, 200);
+    assert.deepEqual((await api('/api/admin/withdrawals', 'GET', undefined, true)).body.withdrawals, []);
 
     assert.equal((await api('/api/admin/logout', 'POST', {}, true)).status, 200);
     const exit = once(process, 'exit');

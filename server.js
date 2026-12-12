@@ -64,6 +64,16 @@ const schema = `
         id smallint PRIMARY KEY CHECK (id = 1),
         settings jsonb NOT NULL DEFAULT '{}'::jsonb
     );
+    CREATE TABLE IF NOT EXISTS booking_withdrawals (
+        id uuid PRIMARY KEY,
+        name text NOT NULL,
+        booking_reference text NOT NULL,
+        email text NOT NULL,
+        received_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        processed_at timestamptz,
+        customer_email_sent boolean NOT NULL DEFAULT false,
+        team_email_sent boolean NOT NULL DEFAULT false
+    );
     INSERT INTO booking_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
@@ -71,6 +81,7 @@ await (localDb ? localDb.exec(schema) : postgres.query(schema));
 async function enforceBookingRetention() {
     try {
         await deleteExpiredBookingContacts(db);
+        await db.query("DELETE FROM booking_withdrawals WHERE processed_at <= CURRENT_TIMESTAMP - INTERVAL '1 month'");
     } catch (error) {
         console.error('Löschen abgelaufener Buchungskontakte fehlgeschlagen:', error.code || error.name);
     } finally {
@@ -323,7 +334,10 @@ async function confirmByEmail(booking, saved) {
     if (booking.email_sent || booking.cancelled) return booking.email_sent;
     const settings = displaySettings(saved);
     if (!booking.email || !settings.emailEnabled || !settings.emailFrom || !settings.emailKeySet) return false;
-    const details = { ...bookingDetails(booking), payment: paypalLink(settings, booking) };
+    const details = {
+        ...bookingDetails(booking), payment: paypalLink(settings, booking),
+        withdrawalLink: site ? new URL('/widerruf.html', site).href : undefined
+    };
     const ref = details.reference;
     try {
         const { text, html } = createBookingEmail(details);
@@ -416,6 +430,61 @@ async function confirmPaymentByEmail(booking, saved) {
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const withdrawalTime = new Intl.DateTimeFormat('de-DE', {
+    dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Berlin'
+});
+
+app.post('/api/withdrawals', async (req, res) => {
+    rateLimit(req, 'withdrawal', 10, 60 * 60 * 1000);
+    const { id } = req.body || {};
+    const field = key => typeof req.body?.[key] === 'string' ? req.body[key].trim() : '';
+    const name = field('name');
+    const bookingReference = field('reference');
+    const email = field('email');
+    if (!uuid.test(id ?? '') || !name || name.length > 120 || !bookingReference || bookingReference.length > 120 ||
+        /[\x00-\x1f\x7f]/.test(name + bookingReference) || email.length > 254 || !emailPattern.test(email)) {
+        fail(400, 'Bitte prüfe deinen Namen, die Buchungsangabe und die E-Mail-Adresse.');
+    }
+    const inserted = await db.query(
+        'INSERT INTO booking_withdrawals (id, name, booking_reference, email) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING *',
+        [id, name, bookingReference, email]
+    );
+    const entry = inserted.rows[0] ?? (await db.query('SELECT * FROM booking_withdrawals WHERE id=$1', [id])).rows[0];
+    if (!entry || entry.name !== name || entry.booking_reference !== bookingReference || entry.email !== email) {
+        fail(409, 'Bitte lade das Formular erneut, um einen weiteren Widerruf abzugeben.');
+    }
+    const received = withdrawalTime.format(new Date(entry.received_at));
+    const declaration = [
+        'Hiermit widerrufe ich den Vertrag über die folgende KuH-Buchung.',
+        'Buchung: ' + bookingReference, 'Name: ' + name, 'E-Mail: ' + email
+    ].join('\n');
+    const receipt = [
+        'KuH · Eingangsbestätigung zum Widerruf', 'Verein Aktiver Musiker 2009 e. V.',
+        '', 'Eingang am ' + received + ' Uhr (Ortszeit Staßfurt)', 'Vorgangsnummer: ' + id,
+        '', declaration
+    ].join('\n');
+    const saved = await readSettings();
+    async function sendNotice(alreadySent, to, subject, body, kind) {
+        if (alreadySent) return true;
+        try {
+            return await sendEmail(saved, to, subject, body, 'kuh-withdrawal/' + id + '/' + kind);
+        } catch (error) {
+            console.error('Widerrufs-E-Mail fehlgeschlagen:', error.status || error.name);
+            return false;
+        }
+    }
+    const [emailSent, teamSent] = await Promise.all([
+        sendNotice(entry.customer_email_sent, email, 'KuH: Eingang deines Widerrufs', receipt, 'receipt'),
+        sendNotice(entry.team_email_sent, displaySettings(saved).approvalEmail || kuhEmail,
+            'KuH: Neuer Widerruf', receipt + (site ? '\n\n' + new URL('/admin.html#admin-widerrufe', site).href : ''), 'team')
+    ]);
+    if (emailSent || teamSent) {
+        await db.query(`UPDATE booking_withdrawals SET customer_email_sent = customer_email_sent OR $2,
+                        team_email_sent = team_email_sent OR $3 WHERE id=$1`, [id, emailSent, teamSent]);
+    }
+    res.json({ receipt, emailSent });
+});
+
 app.post('/api/bookings', async (req, res) => {
     rateLimit(req, 'booking', 30, 60 * 60 * 1000);
     const { room, day, hour } = slotInput(req.body || {});
@@ -611,6 +680,16 @@ app.get('/api/admin/requests', async (req, res) => {
         FROM bookings WHERE approval_status='pending' AND contact_deleted_at IS NULL ORDER BY day, start_hour LIMIT 100`);
     res.json({ requests: rows.map(row => ({ ...row, reference: reference(row.id) })) });
 });
+app.get('/api/admin/withdrawals', async (req, res) => {
+    const { rows } = await db.query(`SELECT id, name, booking_reference, email, received_at
+        FROM booking_withdrawals WHERE processed_at IS NULL ORDER BY received_at LIMIT 100`);
+    res.json({ withdrawals: rows });
+});
+app.post('/api/admin/withdrawals/:id', async (req, res) => {
+    if (!uuid.test(req.params.id)) fail(400, 'Ungültige Vorgangsnummer.');
+    await db.query('UPDATE booking_withdrawals SET processed_at=CURRENT_TIMESTAMP WHERE id=$1 AND processed_at IS NULL', [req.params.id]);
+    res.json({ ok: true });
+});
 app.post('/api/admin/slots', async (req, res) => {
     const { room, day, hour } = slotInput(req.body || {});
     const { end, open, weekdays = [1, 2, 3, 4, 5, 6, 7] } = req.body;
@@ -720,8 +799,8 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
 });
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const pages = ['index.html', 'buchung.html', 'admin.html', 'archiv.html', 'impressum.html', 'datenschutz.html', 'satzung.html'];
-const files = [...pages, 'style.css', 'buchung.js', 'admin.js', 'home.js'];
+const pages = ['index.html', 'buchung.html', 'admin.html', 'archiv.html', 'impressum.html', 'datenschutz.html', 'satzung.html', 'widerruf.html'];
+const files = [...pages, 'style.css', 'buchung.js', 'admin.js', 'home.js', 'widerruf.js'];
 app.get('/', (req, res) => res.sendFile(join(root, 'index.html')));
 for (const file of files) app.get(`/${file}`, (req, res) => res.sendFile(join(root, file)));
 for (const dir of ['assets', 'downloads']) app.use(`/${dir}`, express.static(join(root, dir), { index: false }));

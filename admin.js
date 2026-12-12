@@ -4,6 +4,10 @@ const schedule = document.querySelector('#admin-slots');
 const message = document.querySelector('#admin-status');
 const bookings = document.querySelector('#admin-bookings');
 const requests = document.querySelector('#admin-requests');
+const withdrawals = document.querySelector('#admin-withdrawals');
+const withdrawalDate = new Intl.DateTimeFormat('de-DE', {
+    dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Berlin'
+});
 const deepLink = new URLSearchParams(location.search);
 const linkedApproval = document.querySelector('#admin-zusage');
 const linkedApprovalContent = document.querySelector('#admin-zusage-inhalt');
@@ -66,6 +70,7 @@ async function api(path, data, signal) {
 }
 
 function showLogin() {
+    withdrawals.replaceChildren();
     loadRequest?.abort();
     monthRequest?.abort();
     monthListRequest?.abort();
@@ -270,6 +275,37 @@ async function loadRequests() {
     }
 }
 
+async function loadWithdrawals() {
+    try {
+        const result = await api('/api/admin/withdrawals');
+        if (panel.hidden) return;
+        const entries = result.withdrawals.map(entry => {
+            const item = document.createElement('article');
+            item.className = 'calendar-panel';
+            const date = withdrawalDate.format(new Date(entry.received_at));
+            const done = text('button', 'Als bearbeitet markieren');
+            done.className = 'button button-small button-line';
+            done.type = 'button';
+            done.addEventListener('click', async () => {
+                done.disabled = true;
+                try {
+                    await api(`/api/admin/withdrawals/${entry.id}`, {});
+                    await loadWithdrawals();
+                } catch (error) {
+                    showError(error);
+                    done.disabled = false;
+                }
+            });
+            item.append(text('h3', entry.booking_reference), text('p', `${entry.name} · ${entry.email}`),
+                text('p', `Eingang am ${date} Uhr · ${entry.id}`), done);
+            return item;
+        });
+        withdrawals.replaceChildren(...(entries.length ? entries : [text('p', 'Zurzeit gibt es keine offenen Widerrufe.')]));
+    } catch (error) {
+        showError(error);
+    }
+}
+
 async function load() {
     if (!schedule.elements.day.validity.valid) return;
     loadRequest?.abort();
@@ -300,7 +336,7 @@ async function showPanel() {
     monthInput.value = schedule.elements.day.value.slice(0, 7);
     yearInput.value = monthInput.value.slice(0, 4);
     updateRange();
-    await Promise.all([load(), loadMonth(), loadSettings(), loadRequests()]);
+    await Promise.all([load(), loadMonth(), loadSettings(), loadRequests(), loadWithdrawals()]);
     if (!linkedApproval.hidden) document.querySelector('#admin-zusage-titel').focus();
     else document.getElementById(`buchung-${deepLink.get('anfrage')}`)?.focus();
 }

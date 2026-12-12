@@ -49,6 +49,7 @@ export async function createBookingReceipt({ reference, room, date, time, price,
     } else {
         text('Dieser Beleg bestätigt deine Buchung. Eine Zahlung wird damit nicht quittiert.', margin, 386, 11);
         text('Die Zahlungsoptionen findest du in der Bestätigungs-E-Mail.', margin, 365, 11);
+        text('Kostenlose Stornierung per E-Mail bis 24 Stunden vor Terminbeginn.', margin, 344, 11);
     }
     page.drawLine({ start: { x: margin, y: 328 }, end: { x: page.getWidth() - margin, y: 328 }, color: mustard, thickness: 1.5 });
     text('Verein Aktiver Musiker 2009 e. V.', margin, 301, 12, bold);

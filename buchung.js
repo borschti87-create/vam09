@@ -126,10 +126,10 @@ async function loadCalendar() {
         if (!availability[selectedDay]) selectedDay = '';
         price.value = currency.format(result.cents / 100);
         approvalRequired = result.approvalRequired;
-        submit.textContent = approvalRequired ? 'Buchung anfragen' : 'Zahlungspflichtig buchen';
+        submit.textContent = approvalRequired ? 'Zahlungspflichtig bei Zusage buchen' : 'Zahlungspflichtig buchen';
         document.querySelector('#buchung-hinweis').textContent = approvalRequired
-            ? 'Der Verein prüft deine Anfrage. Erst mit seiner Zusage per E-Mail ist die Buchung verbindlich.'
-            : 'Mit dem Klick auf „Zahlungspflichtig buchen“ buchst du den Termin verbindlich. Bei Stornierungsfragen wende dich an das KuH-Team.';
+            ? 'Mit der Zusage des KuH-Teams per E-Mail wird der Termin verbindlich und der angezeigte Preis fällig. Bis zur Zusage kannst du deine Anfrage per E-Mail zurückziehen.'
+            : 'Mit dem Klick auf „Zahlungspflichtig buchen“ buchst du den Termin verbindlich.';
         paymentDescription.textContent = result.paypalAvailable
             ? (approvalRequired ? 'Du kannst direkt nach der Zusage per PayPal bezahlen.' : 'Du kannst direkt nach der Buchung per PayPal bezahlen.') : '';
         calendarStatus.textContent = Object.keys(availability).length ? '' : 'In diesem Monat sind für diese Dauer keine Termine frei.';
@@ -209,6 +209,7 @@ form.addEventListener('submit', async event => {
                 `Gesamtpreis: ${total}`,
                 ...(result.paypal ? [`Sofortzahlung per PayPal: ${result.paypal}`] : []),
                 'Zahlung vor Ort ist nach Absprache möglich.',
+                'Kostenlose Stornierung bis 24 Stunden vor Terminbeginn per E-Mail an das KuH-Team. Gib dabei deine Buchungsnummer an. Bei einer kostenlosen Stornierung oder einer Absage durch den Verein erstatten wir bereits gezahlte Beträge vollständig.',
                 'Kontakt: kuh_stassfurt@mail.de · +49 157 86890347'
             ].join('\n')
         };

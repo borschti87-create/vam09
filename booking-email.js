@@ -2,13 +2,14 @@ function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 }
 
-export function createBookingEmail({ reference, room, date, time, price, payment, contact, approvalLink, test = false }) {
+export function createBookingEmail({ reference, room, date, time, price, payment, contact, approvalLink, withdrawalLink, test = false }) {
     const title = approvalLink ? 'Neue KuH-Buchungsanfrage' : test ? 'Muster einer Buchungsbestätigung' : 'Deine KuH-Buchung ist bestätigt';
     const introduction = approvalLink ? 'Der Termin ist vorgemerkt. Die Buchung wird mit deiner Zusage bestätigt. Der Anfragebeleg liegt als PDF bei.'
         : test ? 'Dies ist eine Test-E-Mail. Es wurde kein Termin gebucht.' : 'Den Buchungsbeleg findest du als PDF im Anhang.';
     const memberNote = 'Für Vereinsmitglieder ist die Raumnutzung kostenlos. Wenn du Mitglied bist, melde dich vor einer Zahlung beim KuH-Team.';
     const onsite = 'Zahlung vor Ort ist nach Absprache möglich.';
     const paymentNote = `Wenn du per PayPal zahlst, gib ${reference} als Buchungsnummer im Zahlungsbetreff an.`;
+    const cancellation = 'Du kannst bis 24 Stunden vor Terminbeginn kostenlos stornieren. Antworte dazu auf diese E-Mail und gib deine Buchungsnummer an. Bei einer kostenlosen Stornierung oder einer Absage durch den Verein erstatten wir bereits gezahlte Beträge vollständig.';
     const fields = [
         ['Buchungsnummer', reference], ['Raum', room], ['Datum', date],
         ['Uhrzeit', `${time} (Ortszeit)`], ['Gesamtpreis für Gäste', price]
@@ -19,7 +20,9 @@ export function createBookingEmail({ reference, room, date, time, price, payment
     const actionHint = 'Nach der Anmeldung kannst du die Zusage für diesen Termin bestätigen.';
     const actionLines = approvalLink ? ['Buchung zusagen', actionHint, approvalLink] : [
         'Zahlung', memberNote,
-        ...(payment ? [`Sofortzahlung per PayPal: ${payment}`, paymentNote] : []), onsite
+        ...(payment ? [`Sofortzahlung per PayPal: ${payment}`, paymentNote] : []), onsite,
+        '', 'Stornierung', cancellation,
+        ...(withdrawalLink ? ['Gesetzlicher Widerruf: ' + withdrawalLink] : [])
     ];
     const text = [
         title, introduction, '', detailsTitle,
@@ -40,7 +43,10 @@ export function createBookingEmail({ reference, room, date, time, price, payment
         <p style="margin:0;font-size:14px">${actionHint}</p>` : `
         <h2 style="margin:20px 0 6px;font-size:17px">Zahlung</h2>
         <p style="margin:0 0 8px">${escapeHtml(memberNote)}</p>${paymentLink}
-        <p style="margin:0">${escapeHtml(onsite)}</p>`;
+        <p style="margin:0">${escapeHtml(onsite)}</p>
+        <h2 style="margin:20px 0 6px;font-size:17px">Stornierung</h2>
+        <p style="margin:0">${escapeHtml(cancellation)}</p>
+        ${withdrawalLink ? `<p><a href="${escapeHtml(withdrawalLink)}" style="color:#674909">Gesetzlicher Widerruf</a></p>` : ''}`;
     const html = `<!doctype html>
     <html lang="de"><body style="margin:0;padding:0;background:#fff7e2">
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:20px 12px">
