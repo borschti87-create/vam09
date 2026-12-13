@@ -38,7 +38,7 @@
                 <a href="#admin-anfragen">Offene Anfragen</a>
                 <a href="#admin-widerrufe">Widerrufe</a>
                 <a href="#admin-slots">Zeiten und Buchungen</a>
-                <a href="#admin-einstellungen">Einstellungen</a>
+                <a href="#admin-einstellungen" id="admin-settings-link">Einstellungen</a>
                 <button id="admin-logout" class="button button-small button-line" type="button">Abmelden</button>
             </nav>
             <section id="admin-anfragen" aria-labelledby="admin-anfragen-titel">
@@ -122,8 +122,8 @@
             </section>
             <h2 id="admin-bookings-title" tabindex="-1">Buchungen am gewählten Tag</h2>
             <div id="admin-bookings"></div>
-            <section id="admin-einstellungen" aria-labelledby="admin-einstellungen-titel">
-                <h2 id="admin-einstellungen-titel">Zahlung und E-Mail</h2>
+            <details id="admin-einstellungen" class="calendar-panel">
+                <summary>Zahlung und E-Mail</summary>
                 <form id="admin-settings" class="settings-panel">
                     <fieldset disabled>
                         <legend>PayPal</legend>
@@ -156,7 +156,7 @@
                     <button class="button button-line" type="submit" disabled>Test-E-Mail senden</button>
                     <p id="admin-test-status" class="feedback" role="status"></p>
                 </form>
-            </section>
+            </details>
         </div>
     </main>
     <dialog id="admin-rejection" aria-labelledby="admin-rejection-title">

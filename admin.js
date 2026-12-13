@@ -16,6 +16,7 @@ const previousMonth = document.querySelector('#admin-month-prev');
 const nextMonth = document.querySelector('#admin-month-next');
 const weekdays = document.querySelector('#admin-weekdays');
 const slotStatus = document.querySelector('#admin-slot-status');
+const settingsPanel = document.querySelector('#admin-einstellungen');
 const settingsForm = document.querySelector('#admin-settings');
 const testEmailForm = document.querySelector('#admin-test-email');
 const monthStatus = document.querySelector('#admin-month-status');
@@ -92,6 +93,7 @@ function showLogin() {
     monthList.hidden = true;
     monthListItems.replaceChildren();
     if (rejectionDialog.open) rejectionDialog.close();
+    settingsPanel.open = false;
     settingsForm.reset();
     settingsForm.querySelector('button').disabled = true;
     settingsForm.querySelectorAll('fieldset').forEach(fieldset => { fieldset.disabled = true; });
@@ -341,6 +343,7 @@ async function load() {
 async function showPanel() {
     login.hidden = true;
     panel.hidden = false;
+    if (location.hash === '#admin-einstellungen') settingsPanel.open = true;
     const linkedDay = deepLink.get('tag') || '';
     if (/^20\d{2}-\d{2}-\d{2}$/.test(linkedDay)) schedule.elements.day.value = linkedDay;
     if (!schedule.elements.day.value) schedule.elements.day.value = today;
@@ -544,6 +547,7 @@ function moveYear(offset) {
 }
 
 document.querySelector('#admin-year-link').addEventListener('click', () => { yearOverview.open = true; });
+document.querySelector('#admin-settings-link').addEventListener('click', () => { settingsPanel.open = true; });
 yearOverview.addEventListener('toggle', () => {
     if (yearOverview.open) loadYear();
     else yearRequest?.abort();

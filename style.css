@@ -295,8 +295,8 @@ address { font-style: normal; }
 .admin-metrics button { border: 0; padding: 0 .3rem; background: transparent; color: var(--ink); font: inherit; text-decoration: underline; cursor: pointer; }
 .admin-metrics button[aria-pressed="true"] { border-radius: .3rem; color: var(--white); background: var(--ink); }
 #admin-month-list { margin-bottom: 1rem; }
-#admin-jahr { margin-block: 1rem; }
-#admin-jahr summary { cursor: pointer; font-size: 1.25rem; font-weight: 800; }
+#admin-jahr, #admin-einstellungen { margin-block: 1rem; }
+#admin-jahr summary, #admin-einstellungen summary { cursor: pointer; font-size: 1.25rem; font-weight: 800; }
 .admin-year-toolbar { max-width: 21rem; margin-block: 1rem; text-align: center; }
 #admin-year { width: 6rem; padding: .4rem; color: var(--ink); font: inherit; }
 #admin-year-months { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; }
