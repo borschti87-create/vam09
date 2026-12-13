@@ -134,6 +134,15 @@ function fail(status, message) {
     throw Object.assign(new Error(message), { status });
 }
 
+function logAuditEvent(action, bookingReference) {
+    console.info(JSON.stringify({
+        type: 'vam09.audit',
+        timestamp: new Date().toISOString(),
+        action,
+        bookingReference
+    }));
+}
+
 function dateValue(value) {
     if (typeof value !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value)) fail(400, 'Bitte ein gültiges Datum wählen.');
     const time = Date.parse(value);
@@ -659,7 +668,10 @@ app.post('/api/admin/login', async (req, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const usernameMatches = matches(username, adminUsername);
     const passwordMatches = matches(password, adminPassword);
-    if (!usernameMatches || !passwordMatches) fail(401, 'Die Anmeldedaten stimmen nicht.');
+    if (!usernameMatches || !passwordMatches) {
+        logAuditEvent('admin.login.failed');
+        fail(401, 'Die Anmeldedaten stimmen nicht.');
+    }
     const token = randomBytes(32).toString('base64url');
     const expires = await createAdminSession(db, hashAdminSession(token));
     res.cookie('kuh_admin', token, { ...cookieOptions, expires });
@@ -854,6 +866,7 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
         fail(400, 'Die Begründung darf höchstens 500 Zeichen haben.');
     }
     const reason = typeof rawReason === 'string' ? rawReason.trim() || null : null;
+    let auditAction;
     const booking = await transaction(async client => {
         const { rows } = await client.query('SELECT *, day::text AS day FROM bookings WHERE id=$1 FOR UPDATE', [id]);
         if (!rows.length) fail(404, 'Buchung nicht gefunden.');
@@ -887,6 +900,7 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
             await client.query('UPDATE bookings SET approval_status=$2, cancelled=$3, rejection_reason=$4, decision_email_id=$5 WHERE id=$1',
                 [id, state, state === 'rejected', rejectionReason, decisionEmailId]);
             if (state === 'rejected') await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
+            auditAction = state === 'approved' ? 'booking.approved' : 'booking.rejected';
             return { ...current, approval_status: state, cancelled: state === 'rejected', rejection_reason: rejectionReason, decision_email_id: decisionEmailId };
         }
         if (action === 'cancel' && current.cancelled && current.approval_status !== 'rejected' && current.decision_email_id && current.cancellation_reason === reason) return current;
@@ -896,6 +910,7 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
             const emailId = current.payment_email_id ?? randomUUID();
             if (!current.paid || !current.payment_email_id) {
                 await client.query('UPDATE bookings SET paid=true, payment_email_id=$2 WHERE id=$1', [id, emailId]);
+                if (!current.paid) auditAction = 'booking.payment.recorded';
             }
             if (current.contact_deleted_at) return;
             return { ...current, payment_email_id: emailId };
@@ -905,11 +920,14 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
             const decisionEmailId = randomUUID();
             await client.query('UPDATE bookings SET cancelled=true, cancellation_reason=$2, decision_email_id=$3 WHERE id=$1', [id, reason, decisionEmailId]);
             await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
+            auditAction = 'booking.cancelled';
             return { ...current, cancelled: true, cancellation_reason: reason, decision_email_id: decisionEmailId };
         } else {
             await client.query('UPDATE bookings SET paid=false, payment_email_id=NULL, payment_email_sent=false WHERE id=$1', [id]);
+            if (current.paid) auditAction = 'booking.payment.reset';
         }
     });
+    if (auditAction) logAuditEvent(auditAction, reference(id));
     if (booking && (action === 'paid' || action === 'retry-payment-mail')) {
         return res.json({ ok: true, emailSent: await confirmPaymentByEmail(booking, await readSettings()) });
     }

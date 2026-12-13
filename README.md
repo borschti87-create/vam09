@@ -35,6 +35,8 @@ Für die manuelle Freigabe zuerst die verifizierte Absenderadresse und einen Res
 
 Mit `BOOKING_REMINDERS_ENABLED=true` erhält die hinterlegte Vereinsadresse in der Produktionsumgebung eine Sammelmail, wenn Buchungsanfragen offen sind. Die Mail nennt die Anzahl und verlinkt auf „Offene Anfragen“. Nach erfolgreicher Übergabe an Resend verschickt der Server frühestens 24 Stunden später eine weitere Erinnerung. Die Funktion nur beim aktuell genutzten Hostingdienst aktivieren. Regulärer Mailversand und die öffentliche URL müssen eingerichtet sein.
 
+Unter **Logs** der Nodion-Anwendung nach `vam09.audit` filtern, um fehlgeschlagene Anmeldungen und Änderungen von Buchungs- oder Zahlungsstatus nachzuvollziehen. Die Zeitstempel stehen in UTC. Bei Buchungsaktionen wird die Referenz aus dem Buchungsbeleg protokolliert.
+
 Bestätigungs-E-Mails enthalten einen PDF-Buchungsbeleg. Der Kalender entfernt Namen und E-Mail-Adressen einen Kalendermonat nach Terminende beim Serverstart und anschließend stündlich. Buchungsnummer, Termin, Betrag und Status bleiben für die Zuordnung der Zahlungen erhalten. Für Aufbewahrung und Löschung von Abrechnungsunterlagen, versandten E-Mails und Sicherungskopien ist der Verein zuständig.
 
 Zum Testen ohne eigene Absenderdomain den Resend-Schlüssel im Admin-Bereich speichern und bei der Test-E-Mail den Resend-Testabsender auswählen. Als Empfänger die E-Mail-Adresse des Resend-Kontos eintragen. Der Test schickt einen PDF-Musterbeleg und legt keine Buchung an. Der Versand von regulären Bestätigungen kann dabei ausgeschaltet bleiben.

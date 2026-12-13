@@ -128,6 +128,9 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
         stdio: ['ignore', 'pipe', 'pipe']
     });
     t.after(() => process.kill());
+    let serverOutput = '';
+    process.stdout.setEncoding('utf8');
+    process.stdout.on('data', chunk => { serverOutput += chunk; });
     const port = await new Promise((resolve, reject) => {
         let output = '';
         const timer = setTimeout(() => reject(new Error('Serverstart dauerte zu lange.')), 15000);
@@ -240,6 +243,8 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).body.bookings[0].payment_email_sent, true);
     assert.equal((await api(action, 'POST', { action: 'cancel' }, true)).status, 409);
     assert.equal((await api(action, 'POST', { action: 'unpaid' }, true)).status, 200);
+    assert.equal((await api(action, 'POST', { action: 'unpaid' }, true)).status, 200);
+    assert.deepEqual((await api(action, 'POST', { action: 'cancel', reason: 'Defekte Technik' }, true)).body, { ok: true, emailSent: true });
     assert.deepEqual((await api(action, 'POST', { action: 'cancel', reason: 'Defekte Technik' }, true)).body, { ok: true, emailSent: true });
     const cancelledBooking = (await monthDetails('cancelled')).body.bookings[0];
     assert.equal(cancelledBooking.cancellation_reason, 'Defekte Technik');
@@ -367,7 +372,28 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api('/api/admin/session', 'GET', undefined, true)).status, 401);
     cookie = otherCookie;
     assert.equal((await api('/api/admin/session', 'GET', undefined, true)).status, 200);
-    const exit = once(process, 'exit');
+    const close = once(process, 'close');
     process.kill();
-    await exit;
+    await close;
+
+    const auditEntries = serverOutput.split('\n')
+        .filter(line => line.startsWith('{"type":"vam09.audit",'))
+        .map(line => JSON.parse(line));
+    const label = id => id.slice(0, 8).toUpperCase();
+    assert.deepEqual(auditEntries.map(entry => [entry.action, entry.bookingReference]), [
+        ['admin.login.failed', undefined],
+        ['admin.login.failed', undefined],
+        ['admin.login.failed', undefined],
+        ['booking.payment.recorded', label(successful.id)],
+        ['booking.payment.reset', label(successful.id)],
+        ['booking.cancelled', label(successful.id)],
+        ['booking.cancelled', label(workshop.id)],
+        ['booking.rejected', label(candidate.id)],
+        ['booking.approved', label(secondCandidate.id)]
+    ]);
+    for (const entry of auditEntries) {
+        assert.match(entry.timestamp, /^\d{4}-\d{2}-\d{2}T/);
+        assert.deepEqual(Object.keys(entry).sort(),
+            entry.bookingReference ? ['action', 'bookingReference', 'timestamp', 'type'] : ['action', 'timestamp', 'type']);
+    }
 });
