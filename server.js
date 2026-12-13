@@ -10,6 +10,7 @@ import { deleteExpiredBookingContacts } from './booking-retention.js';
 import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking-reminder.js';
 import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from './public-mail-queue.js';
 import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
+import { adminSessionSchema, createAdminSession, touchAdminSession, deleteExpiredAdminSessions } from './admin-sessions.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -82,11 +83,13 @@ const schema = `
     INSERT INTO booking_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
     ${bookingReminderSchema}
     ${publicMailSchema}
+    ${adminSessionSchema}
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
 
 async function enforceBookingRetention() {
     try {
+        await deleteExpiredAdminSessions(db);
         await deleteExpiredBookingContacts(db);
         const expiredMail = await db.query('DELETE FROM public_mail_jobs WHERE expires_at <= CURRENT_TIMESTAMP');
         if ((expiredMail.rowCount ?? expiredMail.affectedRows) > 0) console.warn('Öffentliche E-Mail-Aufträge sind ohne bestätigten Versand abgelaufen.');
@@ -244,8 +247,8 @@ function limitPublicCalendarRequests(req, res, next) {
 
 const adminSessionKey = createHmac('sha256', sessionKey).update(JSON.stringify(['kuh-admin', adminUsername, adminPassword])).digest();
 
-function sign(value) {
-    return createHmac('sha256', adminSessionKey).update(value).digest('base64url');
+function hashAdminSession(token) {
+    return createHmac('sha256', adminSessionKey).update(token).digest('hex');
 }
 
 function matches(left, right) {
@@ -253,12 +256,17 @@ function matches(left, right) {
     return timingSafeEqual(digest(left), digest(right));
 }
 
-function requireAdmin(req, res, next) {
-    const cookie = req.headers.cookie?.split('; ').find(value => value.startsWith('kuh_admin='))?.slice(10) || '';
-    const [expires, nonce, signature] = cookie.split('.');
-    if (!signature || Number(expires) <= Date.now() || !matches(signature, sign(`${expires}.${nonce}`))) {
-        fail(401, 'Bitte im Admin-Bereich anmelden.');
-    }
+async function requireAdmin(req, res, next) {
+    const token = req.headers.cookie?.split(';').map(value => value.trim())
+        .find(value => value.startsWith('kuh_admin='))?.slice(10) || '';
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) fail(401, 'Bitte im Admin-Bereich anmelden.');
+
+    const sessionHash = hashAdminSession(token);
+    const ttl = await touchAdminSession(db, sessionHash);
+    if (!ttl) fail(401, 'Die Sitzung ist beendet. Bitte melde dich erneut an.');
+
+    req.adminSessionHash = sessionHash;
+    res.set('X-KuH-Session-Ttl', String(ttl));
     next();
 }
 
@@ -645,21 +653,23 @@ app.post('/api/bookings', async (req, res) => {
 });
 
 const cookieOptions = { httpOnly: true, sameSite: 'strict', secure: production, path: '/api/admin' };
-app.post('/api/admin/login', (req, res) => {
+app.post('/api/admin/login', async (req, res) => {
     rateLimit(req, 'login', 8, 15 * 60 * 1000);
     const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const usernameMatches = matches(username, adminUsername);
     const passwordMatches = matches(password, adminPassword);
     if (!usernameMatches || !passwordMatches) fail(401, 'Die Anmeldedaten stimmen nicht.');
-    const expires = Date.now() + 8 * 60 * 60 * 1000;
-    const value = `${expires}.${randomBytes(16).toString('hex')}`;
-    res.cookie('kuh_admin', `${value}.${sign(value)}`, { ...cookieOptions, expires: new Date(expires) });
+    const token = randomBytes(32).toString('base64url');
+    const expires = await createAdminSession(db, hashAdminSession(token));
+    res.cookie('kuh_admin', token, { ...cookieOptions, expires });
     res.json({ ok: true });
 });
 app.use('/api/admin', requireAdmin);
 app.get('/api/admin/session', (req, res) => res.json({ ok: true }));
-app.post('/api/admin/logout', (req, res) => {
+app.post('/api/admin/logout', async (req, res) => {
+    await db.query('DELETE FROM admin_sessions WHERE token_hash=$1', [req.adminSessionHash]);
+    res.removeHeader('X-KuH-Session-Ttl');
     res.clearCookie('kuh_admin', cookieOptions);
     res.json({ ok: true });
 });

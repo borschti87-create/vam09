@@ -58,18 +58,29 @@ for (let hour = 0; hour <= 24; hour++) {
     if (hour > 0) schedule.elements.end.add(new Option(hourLabel(hour), hour, hour === 20, hour === 20));
 }
 
+let sessionTimer;
+
 async function api(path, data, signal) {
     const response = await fetch(path, data === undefined ? { signal } : {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-KuH-Request': '1' },
         body: JSON.stringify(data)
     });
+    const ttl = Number(response.headers.get('X-KuH-Session-Ttl'));
+    if (ttl > 0) {
+        clearTimeout(sessionTimer);
+        sessionTimer = setTimeout(() => {
+            showLogin();
+            message.textContent = 'Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.';
+        }, ttl);
+    }
     const result = await response.json();
     if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
     return result;
 }
 
 function showLogin() {
+    clearTimeout(sessionTimer);
     withdrawals.replaceChildren();
     loadRequest?.abort();
     monthRequest?.abort();
