@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="de">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vertrag widerrufen · KuH</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="widerruf.js" defer></script>
+</head>
+<body class="kuh-booking">
+    <main class="section shell subpage booking-page">
+        <p><a href="buchung.html">Zur KuH-Buchung</a></p>
+        <h1>Vertrag widerrufen</h1>
+        <p>Hier kannst du deinen Widerruf für eine KuH-Raumbuchung abgeben. Bei Fragen oder wenn du nach den Buchungsregeln stornieren möchtest, schreib an <a href="mailto:kuh_stassfurt@mail.de">kuh_stassfurt@mail.de</a>.</p>
+        <section class="calendar-panel" aria-label="Widerrufsformular">
+            <noscript><p>Für das Formular ist JavaScript erforderlich. Du kannst deinen Widerruf auch <a href="mailto:kuh_stassfurt@mail.de?subject=Widerruf%20KuH-Buchung">per E-Mail erklären</a>.</p></noscript>
+            <form id="withdrawal-form" hidden>
+                <div class="booking-fields">
+                    <label>Dein Name <input name="name" autocomplete="name" maxlength="120" required></label>
+                    <label>E-Mail für die Eingangsbestätigung <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+                    <label>Buchungsnummer oder Raum und Termin <input name="reference" maxlength="120" required></label>
+                </div>
+                <p><a href="datenschutz.html">Datenschutzhinweise</a></p>
+                <button class="button button-dark" type="submit">Angaben prüfen</button>
+            </form>
+            <section id="withdrawal-review" aria-labelledby="review-title" hidden>
+                <h2 id="review-title" tabindex="-1">Widerruf prüfen</h2>
+                <p>Hiermit widerrufe ich den Vertrag über die folgende KuH-Buchung.</p>
+                <ul id="withdrawal-details"></ul>
+                <button id="withdrawal-confirm" class="button button-dark" type="button">Widerruf bestätigen</button>
+                <button id="withdrawal-edit" class="button button-line" type="button">Angaben bearbeiten</button>
+            </section>
+            <p id="withdrawal-status" role="status"></p>
+            <a id="withdrawal-receipt" class="button button-line" download="KuH-Widerruf-Eingangsbestätigung.txt" hidden>Eingangsbestätigung herunterladen</a>
+        </section>
+        <section aria-labelledby="widerrufsbelehrung">
+            <h2 id="widerrufsbelehrung">Widerrufsbelehrung</h2>
+            <p>Soweit du als Verbraucher einen Vertrag mit gesetzlichem Widerrufsrecht geschlossen hast, kannst du diesen binnen 14 Tagen ohne Angabe von Gründen widerrufen. Die Frist beginnt mit dem Tag des Vertragsschlusses. Bei einer Buchung mit Freigabe ist das der Tag, an dem dir die Zusage per E-Mail zugeht.</p>
+            <p>Um dein Widerrufsrecht auszuüben, musst du uns durch eine eindeutige Erklärung über deinen Entschluss informieren. Nutze das Formular oben oder schreib an Verein Aktiver Musiker 2009 e. V., Schlachthofstraße 10, 39418 Staßfurt, <a href="mailto:kuh_stassfurt@mail.de">kuh_stassfurt@mail.de</a>. Das Muster unten kannst du dabei verwenden. Zur Wahrung der Frist reicht es aus, dass du die Mitteilung vor Ablauf der Frist absendest.</p>
+            <h3>Folgen des Widerrufs</h3>
+            <p>Wenn du den Vertrag wirksam widerrufst, zahlen wir dir alle von dir erhaltenen Zahlungen unverzüglich und spätestens binnen 14 Tagen ab Eingang deines Widerrufs zurück. Wir verwenden dafür dasselbe Zahlungsmittel wie bei deiner Zahlung, es sei denn, mit dir wurde ausdrücklich etwas anderes vereinbart. Für die Rückzahlung berechnen wir dir keine Entgelte.</p>
+            <h3>Muster für einen Widerruf</h3>
+            <p>An den Verein Aktiver Musiker 2009 e. V., Schlachthofstraße 10, 39418 Staßfurt, kuh_stassfurt@mail.de</p>
+            <p>Hiermit widerrufe ich den von mir abgeschlossenen Vertrag über folgende Dienstleistung: [Raum, Termin und Buchungsnummer].<br>
+                Gebucht am: [Datum]<br>Name und Anschrift: [deine Daten]<br>Datum: [Datum]<br>Unterschrift bei Versand auf Papier: [Unterschrift]</p>
+        </section>
+    </main>
+    <footer class="site-footer">
+        <div class="shell footer-inner">
+            <a href="index.html">Verein Aktiver Musiker 2009 e. V.</a>
+            <div class="footer-links"><a href="impressum.html">Impressum</a><a href="datenschutz.html">Datenschutz</a></div>
+        </div>
+    </footer>
+</body>
+</html>
