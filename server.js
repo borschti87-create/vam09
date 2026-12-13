@@ -12,6 +12,7 @@ import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from '.
 import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
 import { adminSessionSchema, createAdminSession, touchAdminSession, deleteExpiredAdminSessions } from './admin-sessions.js';
 import { adminMailSchema, enqueueAdminMail, deleteAdminMail, adminMailSent, deliverAdminMail } from './booking-admin-mail.js';
+import { bookingReference, bookingReferenceSchema, insertBookingWithReference } from './booking-reference.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -86,6 +87,7 @@ const schema = `
     ${publicMailSchema}
     ${adminSessionSchema}
     ${adminMailSchema}
+    ${bookingReferenceSchema}
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
 
@@ -130,7 +132,6 @@ const clock = new Intl.DateTimeFormat('sv-SE', {
 const roomDate = () => clock.format(new Date()).replace(' kl. ', ' ').split(' ');
 const euro = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const kuhEmail = 'kuh_stassfurt@mail.de';
-const reference = id => id.slice(0, 8).toUpperCase();
 const limited = new Map();
 const limitedPublicCalendar = new Map();
 
@@ -393,7 +394,7 @@ async function sendDashboardReminders() {
 function bookingDetails(booking) {
     const hour = value => `${String(value).padStart(2, '0')}:00`;
     return {
-        reference: reference(booking.id), room: rooms.get(booking.room), date: booking.day.split('-').reverse().join('.'),
+        reference: bookingReference(booking), room: rooms.get(booking.room), date: booking.day.split('-').reverse().join('.'),
         time: `${hour(booking.start_hour)}–${hour(booking.start_hour + booking.hours)} Uhr`,
         price: euro.format(booking.cents / 100), contact: kuhEmail
     };
@@ -426,7 +427,7 @@ async function notifyBookingRequest(booking, saved) {
     if (booking.request_email_sent) return true;
     const address = displaySettings(saved).approvalEmail;
     if (!address) return false;
-    const ref = reference(booking.id);
+    const ref = bookingReference(booking);
     const subject = `Neue KuH-Buchungsanfrage ${ref}`;
     const details = bookingDetails(booking);
     try {
@@ -473,7 +474,7 @@ async function notifyNegativeDecision(booking, saved, client) {
 
 async function confirmPaymentByEmail(booking, saved, client) {
     if (booking.payment_email_sent) return true;
-    const ref = reference(booking.id);
+    const ref = bookingReference(booking);
     const date = booking.day.split('-').reverse().join('.');
     const body = [
         `Der Verein hat den Zahlungseingang für deine KuH-Buchung ${ref} bestätigt.`,
@@ -675,12 +676,9 @@ app.post('/api/bookings', async (req, res) => {
             fail(409, 'Der Buchungsablauf hat sich geändert. Bitte prüfe die Buchungsdaten und wähle die Uhrzeit erneut.');
         }
         ensureFuture(day, hour);
-        const insert = await client.query(
-            `INSERT INTO bookings (id, room, day, start_hour, hours, name, email, cents, approval_status)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING *, day::text AS day`,
-            [id, room, day, hour, hours, name, email, cents, settings.approvalRequired ? 'pending' : 'direct']
-        );
-        if (!insert.rows.length) fail(409, 'Die Anfrage wird bereits verarbeitet. Bitte kurz warten und erneut versuchen.');
+        const created = await insertBookingWithReference(client,
+            [id, room, day, hour, hours, name, email, cents, settings.approvalRequired ? 'pending' : 'direct']);
+        if (!created) fail(409, 'Die Anfrage wird bereits verarbeitet. Bitte kurz warten und erneut versuchen.');
         const { rows } = await client.query(
             `UPDATE slots SET booking_id=$1 WHERE room=$2 AND day=$3 AND hour >= $4 AND hour < $5
              AND booking_id IS NULL RETURNING hour`,
@@ -688,18 +686,18 @@ app.post('/api/bookings', async (req, res) => {
         );
         if (rows.length !== hours) fail(409, 'Diese Zeit ist inzwischen vergeben. Bitte wähle einen anderen Termin.');
         if (mailConfigured(settings)) {
-            await enqueuePublicMail(client, settings.approvalRequired ? 'request' : 'booking', insert.rows[0].id);
+            await enqueuePublicMail(client, settings.approvalRequired ? 'request' : 'booking', created.id);
         }
-        return insert.rows[0];
+        return created;
     });
     if (booking.approval_status === 'pending') {
         await deliverPublicMail('request', booking.id, saved);
-        return res.status(202).json({ status: 'pending', reference: reference(booking.id), room: rooms.get(room), day, hour, hours, cents });
+        return res.status(202).json({ status: 'pending', reference: bookingReference(booking), room: rooms.get(room), day, hour, hours, cents });
     }
     const emailSent = booking.email_sent ||
         (booking.approval_status === 'direct' && await deliverPublicMail('booking', booking.id, saved));
     res.status(201).json({
-        reference: reference(booking.id), room: rooms.get(room), day, hour, hours, cents, emailSent,
+        reference: bookingReference(booking), room: rooms.get(room), day, hour, hours, cents, emailSent,
         paypal: paypalLink(settings, booking)
     });
 });
@@ -799,7 +797,7 @@ const monthBookingFilters = {
     rejected: "approval_status = 'rejected'",
     pending: "approval_status = 'pending' AND contact_deleted_at IS NULL"
 };
-const adminBookingColumns = `id, room, start_hour, hours, name, email, cents, cancelled, paid, email_sent, approval_status,
+const adminBookingColumns = `id, public_reference, room, start_hour, hours, name, email, cents, cancelled, paid, email_sent, approval_status,
     request_email_sent, contact_deleted_at IS NOT NULL AS contact_deleted, payment_email_sent,
     rejection_reason, cancellation_reason, cancellation_email_sent, decision_email_id IS NOT NULL AS has_decision_email,
     EXISTS (SELECT 1 FROM booking_admin_mail_jobs WHERE booking_id=bookings.id
@@ -844,6 +842,11 @@ function adminPage(rows, total, key = row => row.id) {
     return { entries, page: { total, next: rows.length > adminPageSize ? key(entries.at(-1)) : null } };
 }
 
+function withBookingReference(booking) {
+    const { public_reference, ...fields } = booking;
+    return { ...fields, reference: bookingReference(booking) };
+}
+
 async function adminBookingPage(columns, where, args, after) {
     const cursor = '$' + (args.length + 1);
     const order = 'day, start_hour, room, id';
@@ -854,7 +857,7 @@ async function adminBookingPage(columns, where, args, after) {
             ORDER BY ${order} LIMIT ${adminPageSize + 1}`, [...args, after])
     ]);
     const result = adminPage(rows.rows, count.rows[0].total);
-    result.entries = result.entries.map(booking => ({ ...booking, reference: reference(booking.id) }));
+    result.entries = result.entries.map(withBookingReference);
     return result;
 }
 
@@ -901,11 +904,11 @@ app.get('/api/admin/schedule', async (req, res) => {
     const linkedBooking = linked?.rows[0];
     res.json({
         hours: hours.rows, bookings: bookings.entries, page: bookings.page,
-        linkedBooking: linkedBooking ? { ...linkedBooking, reference: reference(linkedBooking.id) } : undefined
+        linkedBooking: linkedBooking ? withBookingReference(linkedBooking) : undefined
     });
 });
 app.get('/api/admin/requests', async (req, res) => {
-    const { entries, page } = await adminBookingPage('id, room, day::text, start_hour, request_email_sent',
+    const { entries, page } = await adminBookingPage('id, public_reference, room, day::text, start_hour, request_email_sent',
         monthBookingFilters.pending, [], adminPageId(req.query.after));
     res.json({ requests: entries, page });
 });
@@ -973,11 +976,13 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
     }
     const reason = typeof rawReason === 'string' ? rawReason.trim() || null : null;
     let auditAction;
+    let auditReference;
     let mailKind;
     const booking = await transaction(async client => {
         const { rows } = await client.query('SELECT *, day::text AS day FROM bookings WHERE id=$1 FOR UPDATE', [id]);
         if (!rows.length) fail(404, 'Buchung nicht gefunden.');
         const current = rows[0];
+        auditReference = bookingReference(current);
         async function queueMail(booking, kind, replace = false) {
             mailKind = kind;
             if (booking.email && !booking.contact_deleted_at && !adminMailSent(booking, kind)) {
@@ -1045,7 +1050,7 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
             if (current.paid) auditAction = 'booking.payment.reset';
         }
     });
-    if (auditAction) logAuditEvent(auditAction, reference(id));
+    if (auditAction) logAuditEvent(auditAction, auditReference);
     if (booking && mailKind) {
         const saved = await readSettings();
         const force = action === 'retry-mail' || action === 'retry-payment-mail';

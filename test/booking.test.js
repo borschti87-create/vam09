@@ -213,7 +213,7 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const winner = results.findIndex(result => result.status === 201);
     const booked = results[winner].body;
     const successful = [first, second][winner];
-    assert.match(booked.reference, /^[0-9A-F]{8}$/);
+    assert.match(booked.reference, /^KUH-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
     assert.equal(booked.emailSent, true);
     assert.match(booked.paypal, /TestVerein\/8\.00EUR$/);
     assert.equal((await api('/api/bookings', 'POST', successful)).body.reference, booked.reference);
@@ -234,6 +234,7 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const list = await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true);
     assert.equal(list.body.bookings.length, 1);
     assert.equal(list.body.bookings[0].email, base.email);
+    assert.equal(list.body.bookings[0].reference, booked.reference);
     const action = `/api/admin/bookings/${successful.id}`;
     const yearPath = `/api/admin/year?year=${tomorrow.slice(0, 4)}`;
     assert.equal((await api(yearPath)).status, 401);
@@ -286,7 +287,9 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.deepEqual(await workshopHours(after(1)), []);
     assert.deepEqual(await workshopHours(after(2)), [12, 13]);
     const workshop = { ...base, id: randomUUID(), room: 'werkstatt', day: after(2), hour: 12, hours: 1 };
-    assert.equal((await api('/api/bookings', 'POST', workshop)).status, 201);
+    const workshopCreated = await api('/api/bookings', 'POST', workshop);
+    assert.equal(workshopCreated.status, 201);
+    assert.notEqual(workshopCreated.body.reference, booked.reference);
     assert.deepEqual((await api('/api/admin/slots', 'POST', { ...range, open: false }, true)).body,
         { ok: true, changedHours: 3, changedDays: 2 });
     assert.deepEqual(await workshopHours(tomorrow), []);
@@ -329,7 +332,8 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api(candidatePath, 'POST', { action: 'approve' }, true)).status, 409);
     assert.deepEqual(await workshopHours(after(2)), [12]);
     const secondCandidate = { ...candidate, id: randomUUID() };
-    assert.equal((await api('/api/bookings', 'POST', secondCandidate)).status, 202);
+    const secondPending = await api('/api/bookings', 'POST', secondCandidate);
+    assert.equal(secondPending.status, 202);
     const secondPath = `/api/admin/bookings/${secondCandidate.id}`;
     assert.deepEqual((await api(secondPath, 'POST', { action: 'approve' }, true)).body, { ok: true, emailSent: true });
     assert.equal((await api(secondPath, 'POST', { action: 'reject' }, true)).status, 409);
@@ -386,17 +390,16 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const auditEntries = serverOutput.split('\n')
         .filter(line => line.startsWith('{"type":"vam09.audit",'))
         .map(line => JSON.parse(line));
-    const label = id => id.slice(0, 8).toUpperCase();
     assert.deepEqual(auditEntries.map(entry => [entry.action, entry.bookingReference]), [
         ['admin.login.failed', undefined],
         ['admin.login.failed', undefined],
         ['admin.login.failed', undefined],
-        ['booking.payment.recorded', label(successful.id)],
-        ['booking.payment.reset', label(successful.id)],
-        ['booking.cancelled', label(successful.id)],
-        ['booking.cancelled', label(workshop.id)],
-        ['booking.rejected', label(candidate.id)],
-        ['booking.approved', label(secondCandidate.id)]
+        ['booking.payment.recorded', booked.reference],
+        ['booking.payment.reset', booked.reference],
+        ['booking.cancelled', booked.reference],
+        ['booking.cancelled', workshopCreated.body.reference],
+        ['booking.rejected', pending.body.reference],
+        ['booking.approved', secondPending.body.reference]
     ]);
     for (const entry of auditEntries) {
         assert.match(entry.timestamp, /^\d{4}-\d{2}-\d{2}T/);

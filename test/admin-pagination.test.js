@@ -93,6 +93,7 @@ test('Admin-Listen blättern über mehr als 100 Einträge und erhalten direkte B
     assert.deepEqual(hours, Array.from({ length: 30 }, (_, index) => `2031-05-${String(index + 1).padStart(2, '0')}`));
     const linked = await (await get(`schedule?day=${day}&booking=${id(110)}`)).json();
     assert.equal(linked.linkedBooking.id, id(110));
+    assert.equal(linked.linkedBooking.reference, '00000000');
     assert.ok(linked.bookings.every(row => row.id !== id(110)));
     assert.equal((await get('requests?after=ungueltig')).status, 400);
 
