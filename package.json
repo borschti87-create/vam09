@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "scripts": {
     "start": "node start.js",
-    "test": "node --test"
+    "test": "node --test",
+    "db:migrate": "node migrate-booking-schema.js"
   },
   "type": "module",
   "dependencies": {
