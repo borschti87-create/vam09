@@ -23,19 +23,21 @@ const adminPassword = process.env.ADMIN_PASSWORD;
 const sessionKey = process.env.SESSION_KEY || randomBytes(32);
 const port = Number(process.env.PORT || 3000);
 const site = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
+const runtimeDatabaseUrl = process.env.DATABASE_RUNTIME_URL;
+const databaseUrl = runtimeDatabaseUrl || process.env.DATABASE_URL;
 if (!adminPassword || adminPassword.length < 24) throw new Error('ADMIN_PASSWORD benötigt mindestens 24 Zeichen.');
 if (!/^[a-z0-9_.-]{3,64}$/.test(adminUsername)) throw new Error('ADMIN_USERNAME benötigt 3 bis 64 Zeichen aus a–z, 0–9, Punkt, Unter- oder Bindestrich.');
-if (production && (!process.env.DATABASE_URL || !process.env.SESSION_KEY || !site)) {
-    throw new Error('Im Produktionsbetrieb sind DATABASE_URL, SESSION_KEY und die öffentliche URL erforderlich.');
+if (production && (!databaseUrl || !process.env.SESSION_KEY || !site)) {
+    throw new Error('Im Produktionsbetrieb sind eine Datenbankverbindung, SESSION_KEY und die öffentliche URL erforderlich.');
 }
 const settingsKey = createHmac('sha256', process.env.SESSION_KEY || adminPassword).update('vam09-settings-v1').digest();
 const mailSettingsCipher = createMailSettingsCipher(settingsKey, process.env.MAIL_SETTINGS_KEY);
 
 const databasePoolSize = 5;
 const readPublicCalendar = createPublicCalendarReadLimit(databasePoolSize - 2);
-const postgres = process.env.DATABASE_URL
+const postgres = databaseUrl
     ? new pg.Pool({
-        ...postgresConfig(process.env.DATABASE_URL, process.env.DATABASE_REQUIRE_TLS === 'true', {
+        ...postgresConfig(databaseUrl, Boolean(runtimeDatabaseUrl) || process.env.DATABASE_REQUIRE_TLS === 'true', {
             host: process.env.DATABASE_TLS_HOST,
             port: process.env.DATABASE_TLS_PORT
         }),
@@ -49,7 +51,7 @@ const localDb = postgres ? null : new PGlite(process.env.LOCAL_DB_PATH || './.ku
 const db = postgres || localDb;
 if (localDb) {
     await localDb.exec(bookingSchema);
-} else if (process.env.DATABASE_SCHEMA_EXTERNAL === 'true') {
+} else if (runtimeDatabaseUrl || process.env.DATABASE_SCHEMA_EXTERNAL === 'true') {
     await postgres.query('SELECT public_reference FROM public.bookings LIMIT 0');
 } else {
     await postgres.query(bookingSchema);
