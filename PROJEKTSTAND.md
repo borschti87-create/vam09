@@ -7,7 +7,7 @@ Stand 13.12.2026. Für neue Chats zuerst diese Datei lesen. Danach nur die verli
 - Repository `borschti87-create/vam09`. Nodion deployt `codex/webseite-kuh-relaunch` automatisch. Die Website-Änderungen werden in [PR #1](https://github.com/borschti87-create/vam09/pull/1) gesammelt. Diese Übergabe liegt auf `docs/projektstand`, getrennt vom Deploy-Branch.
 - Live [VAM09](https://vam09.euc.nodionapp.net/) · [KuH-Kalender](https://vam09.euc.nodionapp.net/buchung.html) · [Admin](https://vam09.euc.nodionapp.net/admin.html). Die Vereinsdomain und die Stilllegung des früheren Render-Dienstes bei Bedarf separat abgleichen.
 - Node.js 24, Express, PostgreSQL bei Nodion, PGlite lokal. Einstieg in `server.js`, Einrichtung in `README.md`, Tests mit `npm test`. Mail über Resend, Zahlung per PayPal.Me oder nach Absprache vor Ort. Der Vorstand gleicht Zahlungen im Dashboard ab.
-- Gestaltung: Lachs für VAM09, Senfgelb für KuH. Handyansicht kompakt halten. Vereinsvideo lokal, stumm, automatisch und in Schleife. Logo, Raumfotos und KlangRaum-Flyer gehören zur Seite. Die Flyer-Vorschau öffnet die vollständige PDF.
+- Gestaltung: Lachs für VAM09, Senfgelb für KuH. Handyansicht kompakt halten. Vereinsvideo lokal, stumm, automatisch und in Schleife. Logo, Raumfotos und KlangRaum-Flyer gehören zur Seite. Die Flyer-Vorschau öffnet die vollständige PDF. Im Admin-Dashboard sind Jahresübersicht sowie Zahlung und E-Mail standardmäßig zugeklappt.
 
 ## Bestätigte Abläufe
 
