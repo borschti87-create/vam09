@@ -338,6 +338,7 @@ async function showPanel() {
     updateRange();
     await Promise.all([load(), loadMonth(), loadSettings(), loadRequests(), loadWithdrawals()]);
     if (!linkedApproval.hidden) document.querySelector('#admin-zusage-titel').focus();
+    else if (location.hash === '#admin-anfragen') document.querySelector('#admin-anfragen-titel').focus();
     else document.getElementById(`buchung-${deepLink.get('anfrage')}`)?.focus();
 }
 

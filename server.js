@@ -7,6 +7,7 @@ import pg from 'pg';
 import { createBookingReceipt } from './booking-receipt.js';
 import { createBookingEmail } from './booking-email.js';
 import { deleteExpiredBookingContacts } from './booking-retention.js';
+import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking-reminder.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -75,6 +76,7 @@ const schema = `
         team_email_sent boolean NOT NULL DEFAULT false
     );
     INSERT INTO booking_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
+    ${bookingReminderSchema}
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
 
@@ -319,6 +321,21 @@ async function sendEmail(saved, to, subject, body, key, { attachments, html, san
     });
     if (!response.ok) throw Object.assign(new Error(`E-Mail-Anbieter antwortet mit HTTP ${response.status}.`), { status: response.status });
     return true;
+}
+
+async function sendBookingRequestReminder() {
+    try {
+        const saved = await readSettings();
+        const { approvalEmail, emailEnabled, emailFrom, emailKeySet } = displaySettings(saved);
+        if (!approvalEmail || !emailEnabled || !emailFrom || !emailKeySet) return;
+        const dashboardUrl = new URL('/admin.html#admin-anfragen', site);
+        await remindAboutOpenBookingRequests(db, dashboardUrl,
+            (subject, body, key) => sendEmail(saved, approvalEmail, subject, body, key));
+    } catch (error) {
+        console.error('Erinnerung an offene Buchungsanfragen fehlgeschlagen:', error.status || error.code || error.name);
+    } finally {
+        setTimeout(sendBookingRequestReminder, 5 * 60 * 1000).unref();
+    }
 }
 
 function bookingDetails(booking) {
@@ -812,4 +829,7 @@ app.use((error, req, res, next) => {
     res.status(status).json({ error: status >= 500 ? 'Der Server ist gerade nicht erreichbar. Bitte später erneut versuchen.' : error.message });
 });
 const server = app.listen(port, process.env.BIND_HOST || '0.0.0.0');
-server.on('listening', () => console.log(`KuH läuft auf Port ${server.address().port}.`));
+server.on('listening', () => {
+    console.log(`KuH läuft auf Port ${server.address().port}.`);
+    if (production && site && process.env.BOOKING_REMINDERS_ENABLED === 'true') void sendBookingRequestReminder();
+});
