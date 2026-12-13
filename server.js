@@ -9,6 +9,7 @@ import { createBookingEmail } from './booking-email.js';
 import { deleteExpiredBookingContacts } from './booking-retention.js';
 import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking-reminder.js';
 import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from './public-mail-queue.js';
+import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -23,8 +24,10 @@ if (production && (!process.env.DATABASE_URL || !process.env.SESSION_KEY || !sit
 }
 const settingsKey = createHmac('sha256', process.env.SESSION_KEY || adminPassword).update('vam09-settings-v1').digest();
 
+const databasePoolSize = 5;
+const readPublicCalendar = createPublicCalendarReadLimit(databasePoolSize - 2);
 const postgres = process.env.DATABASE_URL
-    ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 5, connectionTimeoutMillis: 10000 })
+    ? new pg.Pool({ connectionString: process.env.DATABASE_URL, max: databasePoolSize, connectionTimeoutMillis: 10000 })
     : null;
 postgres?.on('error', () => console.error('Eine inaktive Datenbankverbindung wurde unterbrochen.'));
 const localDb = postgres ? null : new PGlite(process.env.LOCAL_DB_PATH || './.kuh-data');
@@ -122,6 +125,7 @@ const euro = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR'
 const kuhEmail = 'kuh_stassfurt@mail.de';
 const reference = id => id.slice(0, 8).toUpperCase();
 const limited = new Map();
+const limitedPublicCalendar = new Map();
 
 function fail(status, message) {
     throw Object.assign(new Error(message), { status });
@@ -214,18 +218,28 @@ function paypalLink(settings, booking) {
     return `https://www.paypal.com/paypalme/${settings.paypal}/${(booking.cents / 100).toFixed(2)}EUR`;
 }
 
-function rateLimit(req, group, max, windowMs) {
+function rateLimit(req, group, max, windowMs, buckets = limited) {
     const now = Date.now();
-    if (limited.size >= 10000) {
-        for (const [key, value] of limited) if (value.until <= now) limited.delete(key);
-        if (limited.size >= 10000) fail(429, 'Gerade sind zu viele Anfragen unterwegs. Bitte später erneut versuchen.');
+    if (buckets.size >= 10000) {
+        for (const [key, value] of buckets) if (value.until <= now) buckets.delete(key);
+        if (buckets.size >= 10000) fail(429, 'Gerade sind zu viele Anfragen unterwegs. Bitte später erneut versuchen.');
     }
     const key = `${group}:${req.ip}`;
-    const previous = limited.get(key);
+    const previous = buckets.get(key);
     const entry = previous?.until > now ? previous : { count: 0, until: now + windowMs };
     if (entry.count >= max) fail(429, 'Zu viele Versuche. Bitte später erneut versuchen.');
     entry.count++;
-    limited.set(key, entry);
+    buckets.set(key, entry);
+}
+
+function limitPublicCalendarRequests(req, res, next) {
+    try {
+        rateLimit(req, 'public-calendar', 120, 60_000, limitedPublicCalendar);
+    } catch (error) {
+        if (error.status === 429) res.set('Retry-After', '60');
+        throw error;
+    }
+    next();
 }
 
 const adminSessionKey = createHmac('sha256', sessionKey).update(JSON.stringify(['kuh-admin', adminUsername, adminPassword])).digest();
@@ -271,17 +285,18 @@ app.get('/healthz', async (req, res) => {
     await db.query('SELECT 1');
     res.send('ok');
 });
-app.get('/api/availability', async (req, res) => {
+app.get('/api/availability', limitPublicCalendarRequests, async (req, res) => {
     const { room, day } = slotInput({ ...req.query, hour: 0 });
     const hours = duration(Number(req.query.hours));
     const [today, currentHour] = roomDate();
     if (day < today || day > incrementDay(today, 365)) fail(400, 'Bitte einen Tag innerhalb der nächsten 365 Tage wählen.');
-    const { rows } = await db.query('SELECT hour FROM slots WHERE room=$1 AND day=$2 AND booking_id IS NULL ORDER BY hour', [room, day]);
+    const { rows } = await readPublicCalendar(() => db.query(
+        'SELECT hour FROM slots WHERE room=$1 AND day=$2 AND booking_id IS NULL ORDER BY hour', [room, day]));
     const starts = startTimes(rows.map(row => row.hour), hours, day === today ? Number(currentHour) : -1);
     res.json({ starts, cents: 500 + (hours - 1) * 300 });
 });
 
-app.get('/api/calendar', async (req, res) => {
+app.get('/api/calendar', limitPublicCalendarRequests, async (req, res) => {
     const [start, end] = monthRange(req.query.month);
     const room = req.query.room;
     if (!rooms.has(room)) fail(400, 'Bitte einen gültigen Raum wählen.');
@@ -289,11 +304,12 @@ app.get('/api/calendar', async (req, res) => {
     const [today, currentHour] = roomDate();
     const last = incrementDay(today, 365);
     if (end <= today || start > last) fail(400, 'Bitte einen Monat innerhalb der nächsten 365 Tage wählen.');
-    const [{ rows }, saved] = await Promise.all([
-        db.query('SELECT day::text, hour FROM slots WHERE room=$1 AND day >= $2 AND day < $3 AND booking_id IS NULL ORDER BY day, hour',
-            [room, start, end]),
-        readSettings()
-    ]);
+    const { rows, saved } = await readPublicCalendar(async () => {
+        const { rows } = await db.query(
+            'SELECT day::text, hour FROM slots WHERE room=$1 AND day >= $2 AND day < $3 AND booking_id IS NULL ORDER BY day, hour',
+            [room, start, end]);
+        return { rows, saved: await readSettings() };
+    });
     const grouped = new Map();
     for (const { day, hour } of rows) {
         if (day < today || day > last) continue;
@@ -909,6 +925,9 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Anfrage nicht gefun
 app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     const status = error.status || 500;
+    if (status === 503 && error.retryAfter) {
+        return res.set('Retry-After', String(error.retryAfter)).status(status).json({ error: error.message });
+    }
     if (status >= 500) console.error(error.code || error.message);
     res.status(status).json({ error: status >= 500 ? 'Der Server ist gerade nicht erreichbar. Bitte später erneut versuchen.' : error.message });
 });

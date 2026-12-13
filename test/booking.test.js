@@ -340,6 +340,21 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.equal((await api('/api/admin/withdrawals/' + withdrawal.id, 'POST', {}, true)).status, 200);
     assert.deepEqual((await api('/api/admin/withdrawals', 'GET', undefined, true)).body.withdrawals, []);
 
+    // Beide öffentlichen Kalenderpfade nutzen dasselbe IP-Kontingent. Die Admin-API hat ein eigenes Budget.
+    let limitedCalendar;
+    for (let index = 0; index <= 120; index++) {
+        const path = index % 2 === 0 ? calendar : `/api/availability?${urlQuery}`;
+        const response = await api(path);
+        if (response.status === 429) {
+            limitedCalendar = response;
+            break;
+        }
+        assert.equal(response.status, 200);
+    }
+    assert.equal(limitedCalendar?.headers.get('retry-after'), '60');
+    assert.equal((await api(calendar)).status, 429);
+    assert.equal((await api(`/api/availability?${urlQuery}`)).status, 429);
+    assert.equal((await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).status, 200);
     assert.equal((await api('/api/admin/logout', 'POST', {}, true)).status, 200);
     const exit = once(process, 'exit');
     process.kill();
