@@ -296,7 +296,9 @@ app.use((req, res, next) => {
 });
 app.use(['/api', '/healthz'], (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (req.method !== 'GET' && (req.get('X-KuH-Request') !== '1' || !req.is('application/json') || req.get('Sec-Fetch-Site') === 'cross-site')) {
+    const healthHead = req.method === 'HEAD' && req.baseUrl.toLowerCase() === '/healthz' && req.path === '/';
+    if (req.method !== 'GET' && !healthHead &&
+        (req.get('X-KuH-Request') !== '1' || !req.is('application/json') || req.get('Sec-Fetch-Site') === 'cross-site')) {
         fail(403, 'Diese Anfrage ist nur über die KuH-Website möglich.');
     }
     next();

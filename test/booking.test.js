@@ -161,6 +161,12 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
         return { status: response.status, headers: response.headers, body: await response.json() };
     }
     assert.equal((await fetch(origin + '/healthz')).status, 200);
+    const healthHead = await fetch(origin + '/healthz', { method: 'HEAD' });
+    assert.equal(healthHead.status, 200);
+    assert.equal(healthHead.headers.get('cache-control'), 'no-store');
+    assert.equal(await healthHead.text(), '');
+    assert.equal((await fetch(origin + '/healthz', { method: 'POST' })).status, 403);
+    assert.equal((await fetch(origin + '/api/admin/settings', { method: 'HEAD' })).status, 403);
     assert.equal((await fetch(origin + '/server.js')).status, 404);
     assert.equal((await fetch(origin + '/downloads/mitgliedsantrag.pdf')).status, 200);
     assert.equal((await api(`/api/admin/schedule?day=${tomorrow}`)).status, 401);
