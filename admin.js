@@ -1,4 +1,5 @@
 const login = document.querySelector('#admin-login');
+const totpField = document.querySelector('#admin-totp-field');
 const panel = document.querySelector('#admin-panel');
 const schedule = document.querySelector('#admin-slots');
 const message = document.querySelector('#admin-status');
@@ -80,6 +81,17 @@ async function api(path, data, signal) {
     return result;
 }
 
+async function updateLoginOptions() {
+    try {
+        const { totpRequired } = await api('/api/admin/login');
+        totpField.hidden = !totpRequired;
+        login.elements.totp.disabled = !totpRequired;
+        login.elements.totp.required = totpRequired;
+    } catch {
+        // Die nächste Anmeldung wird weiterhin serverseitig geprüft.
+    }
+}
+
 function showLogin() {
     clearTimeout(sessionTimer);
     for (const list of [requests, withdrawals, bookings, monthListItems]) resetPagedList(list);
@@ -102,8 +114,10 @@ function showLogin() {
     testStatus.textContent = '';
     linkedApproval.hidden = true;
     linkedApprovalContent.replaceChildren();
+    login.elements.totp.value = '';
     login.hidden = false;
     panel.hidden = true;
+    void updateLoginOptions();
     schedule.reset();
     weekdays.hidden = true;
     slotStatus.textContent = '';
@@ -695,14 +709,24 @@ previousMonth.addEventListener('click', () => moveMonth(-1));
 nextMonth.addEventListener('click', () => moveMonth(1));
 login.addEventListener('submit', async event => {
     event.preventDefault();
+    const button = login.querySelector('button[type="submit"]');
+    button.disabled = true;
     try {
-        await api('/api/admin/login', { username: login.elements.username.value, password: login.elements.password.value });
+        await api('/api/admin/login', {
+            username: login.elements.username.value,
+            password: login.elements.password.value,
+            ...(totpField.hidden ? {} : { totp: login.elements.totp.value })
+        });
         login.reset();
         message.textContent = '';
         await showPanel();
     } catch (error) {
         login.elements.password.value = '';
+        login.elements.totp.value = '';
         showError(error, false);
+        if (error.status === 401) await updateLoginOptions();
+    } finally {
+        button.disabled = false;
     }
 });
 document.querySelector('#admin-logout').addEventListener('click', async () => {

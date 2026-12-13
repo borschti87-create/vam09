@@ -1,6 +1,7 @@
 import { bookingReminderSchema } from './booking-reminder.js';
 import { publicMailSchema } from './public-mail-queue.js';
 import { adminSessionSchema } from './admin-sessions.js';
+import { adminTotpSchema } from './admin-totp.js';
 import { adminMailSchema } from './booking-admin-mail.js';
 import { bookingReferenceSchema } from './booking-reference.js';
 
@@ -55,6 +56,7 @@ export const bookingSchema = `
     ${bookingReminderSchema}
     ${publicMailSchema}
     ${adminSessionSchema}
+    ${adminTotpSchema}
     ${adminMailSchema}
     ${bookingReferenceSchema}
 `;

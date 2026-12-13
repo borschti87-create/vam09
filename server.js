@@ -16,10 +16,12 @@ import { createAdminSession, touchAdminSession, deleteExpiredAdminSessions } fro
 import { enqueueAdminMail, deleteAdminMail, adminMailSent, deliverAdminMail } from './booking-admin-mail.js';
 import { bookingReference, insertBookingWithReference } from './booking-reference.js';
 import { createMailSettingsCipher, migrateStoredMailKey } from './mail-settings-key.js';
+import { consumeAdminTotp, matchAdminTotp, readAdminTotpFactors } from './admin-totp.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
 const adminPassword = process.env.ADMIN_PASSWORD;
+const adminTotpFactors = readAdminTotpFactors(process.env.ADMIN_TOTP_SECRETS, process.env.ADMIN_TOTP_REQUIRED);
 const sessionKey = process.env.SESSION_KEY || randomBytes(32);
 const port = Number(process.env.PORT || 3000);
 const site = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL;
@@ -53,6 +55,9 @@ if (localDb) {
     await localDb.exec(bookingSchema);
 } else if (runtimeDatabaseUrl || process.env.DATABASE_SCHEMA_EXTERNAL === 'true') {
     await postgres.query('SELECT public_reference FROM public.bookings LIMIT 0');
+    if (adminTotpFactors.length) {
+        await postgres.query('SELECT last_step FROM public.admin_totp_usage LIMIT 0');
+    }
 } else {
     await postgres.query(bookingSchema);
 }
@@ -228,7 +233,9 @@ function limitPublicCalendarRequests(req, res, next) {
     next();
 }
 
-const adminSessionKey = createHmac('sha256', sessionKey).update(JSON.stringify(['kuh-admin', adminUsername, adminPassword])).digest();
+const adminSessionContext = ['kuh-admin', adminUsername, adminPassword];
+if (adminTotpFactors.length) adminSessionContext.push(adminTotpFactors.map(factor => factor.id));
+const adminSessionKey = createHmac('sha256', sessionKey).update(JSON.stringify(adminSessionContext)).digest();
 
 function hashAdminSession(token) {
     return createHmac('sha256', adminSessionKey).update(token).digest('hex');
@@ -672,18 +679,32 @@ app.post('/api/bookings', async (req, res) => {
 });
 
 const cookieOptions = { httpOnly: true, sameSite: 'strict', secure: production, path: '/api/admin' };
+function rejectAdminLogin() {
+    logAuditEvent('admin.login.failed');
+    fail(401, 'Die Anmeldedaten stimmen nicht.');
+}
+
+app.get('/api/admin/login', (req, res) => res.json({ totpRequired: adminTotpFactors.length > 0 }));
 app.post('/api/admin/login', async (req, res) => {
     rateLimit(req, 'login', 8, 15 * 60 * 1000);
     const username = typeof req.body?.username === 'string' ? req.body.username.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const usernameMatches = matches(username, adminUsername);
     const passwordMatches = matches(password, adminPassword);
-    if (!usernameMatches || !passwordMatches) {
-        logAuditEvent('admin.login.failed');
-        fail(401, 'Die Anmeldedaten stimmen nicht.');
-    }
+    if (!usernameMatches || !passwordMatches) rejectAdminLogin();
+
+    const factor = matchAdminTotp(adminTotpFactors, req.body?.totp);
+    if (adminTotpFactors.length && !factor) rejectAdminLogin();
     const token = randomBytes(32).toString('base64url');
-    const expires = await createAdminSession(db, hashAdminSession(token));
+    const tokenHash = hashAdminSession(token);
+    const expires = factor
+        ? await transaction(async client => {
+            if (!await consumeAdminTotp(client, factor)) return null;
+            return createAdminSession(client, tokenHash);
+        })
+        : await createAdminSession(db, tokenHash);
+    if (!expires) rejectAdminLogin();
+
     res.cookie('kuh_admin', token, { ...cookieOptions, expires });
     res.json({ ok: true });
 });
