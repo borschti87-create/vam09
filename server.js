@@ -8,6 +8,7 @@ import { createBookingReceipt } from './booking-receipt.js';
 import { createBookingEmail } from './booking-email.js';
 import { deleteExpiredBookingContacts } from './booking-retention.js';
 import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking-reminder.js';
+import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from './public-mail-queue.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -77,12 +78,16 @@ const schema = `
     );
     INSERT INTO booking_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
     ${bookingReminderSchema}
+    ${publicMailSchema}
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
 
 async function enforceBookingRetention() {
     try {
         await deleteExpiredBookingContacts(db);
+        const expiredMail = await db.query('DELETE FROM public_mail_jobs WHERE expires_at <= CURRENT_TIMESTAMP');
+        if ((expiredMail.rowCount ?? expiredMail.affectedRows) > 0) console.warn('Öffentliche E-Mail-Aufträge sind ohne bestätigten Versand abgelaufen.');
+        await db.query("DELETE FROM public_mail_attempts WHERE attempted_at <= CURRENT_TIMESTAMP - INTERVAL '24 hours'");
         await db.query("DELETE FROM booking_withdrawals WHERE processed_at <= CURRENT_TIMESTAMP - INTERVAL '1 month'");
     } catch (error) {
         console.error('Löschen abgelaufener Buchungskontakte fehlgeschlagen:', error.code || error.name);
@@ -451,6 +456,87 @@ const withdrawalTime = new Intl.DateTimeFormat('de-DE', {
     dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Berlin'
 });
 
+function withdrawalReceipt(entry) {
+    const received = withdrawalTime.format(new Date(entry.received_at));
+    return [
+        'KuH · Eingangsbestätigung zum Widerruf', 'Verein Aktiver Musiker 2009 e. V.',
+        '', 'Eingang am ' + received + ' Uhr (Ortszeit Staßfurt)', 'Vorgangsnummer: ' + entry.id,
+        '', 'Hiermit widerrufe ich den Vertrag über die folgende KuH-Buchung.',
+        'Buchung: ' + entry.booking_reference, 'Name: ' + entry.name, 'E-Mail: ' + entry.email
+    ].join('\n');
+}
+
+function mailConfigured(settings) {
+    return settings.emailEnabled && settings.emailFrom && settings.emailKeySet;
+}
+
+async function deliverPublicMail(kind, id, saved) {
+    const settings = displaySettings(saved);
+    if (!mailConfigured(settings)) return false;
+    const job = { kind, id };
+    const removeJob = () => db.query('DELETE FROM public_mail_jobs WHERE kind=$1 AND object_id=$2', [kind, id]);
+    const reserve = to => reservePublicMailAttempt(transaction, job,
+        createHmac('sha256', settingsKey).update(to.trim().toLowerCase()).digest('hex'));
+    try {
+        let sent;
+        if (kind === 'booking' || kind === 'request') {
+            const { rows: [booking] } = await db.query('SELECT *, day::text AS day FROM bookings WHERE id=$1', [id]);
+            const request = kind === 'request';
+            if (!booking || booking.cancelled || booking.contact_deleted_at ||
+                booking.approval_status !== (request ? 'pending' : 'direct')) {
+                await removeJob();
+                return false;
+            }
+            sent = request ? booking.request_email_sent : booking.email_sent;
+            if (!sent) {
+                const to = request ? settings.approvalEmail : booking.email;
+                if (!to || !await reserve(to)) return false;
+                sent = request ? await notifyApproval(booking, saved) : await confirmByEmail(booking, saved);
+            }
+        } else {
+            const receipt = kind === 'withdrawal-receipt';
+            const { rows: [entry] } = await db.query('SELECT * FROM booking_withdrawals WHERE id=$1', [id]);
+            if (!entry || (!receipt && entry.processed_at)) {
+                await removeJob();
+                return false;
+            }
+            const column = receipt ? 'customer_email_sent' : 'team_email_sent';
+            sent = entry[column];
+            if (!sent) {
+                const to = receipt ? entry.email : settings.approvalEmail || kuhEmail;
+                if (!await reserve(to)) return false;
+                const subject = receipt ? 'KuH: Eingang deines Widerrufs' : 'KuH: Neuer Widerruf';
+                const link = !receipt && site ? '\n\n' + new URL('/admin.html#admin-widerrufe', site).href : '';
+                const key = `kuh-withdrawal/${id}/${receipt ? 'receipt' : 'team'}`;
+                sent = await sendEmail(saved, to, subject, withdrawalReceipt(entry) + link, key);
+                if (sent) await db.query(`UPDATE booking_withdrawals SET ${column}=true WHERE id=$1`, [id]);
+            }
+        }
+        if (sent) await removeJob();
+        return sent;
+    } catch (error) {
+        console.error('Öffentliche E-Mail fehlgeschlagen:', error.status || error.code || error.name);
+        return false;
+    }
+}
+
+async function drainPublicMailQueue() {
+    try {
+        const saved = await readSettings();
+        if (!mailConfigured(displaySettings(saved))) return;
+        const { rows } = await db.query(`
+            SELECT kind, object_id FROM public_mail_jobs
+            WHERE next_attempt_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
+            ORDER BY next_attempt_at, kind, object_id LIMIT 10
+        `);
+        for (const job of rows) await deliverPublicMail(job.kind, job.object_id, saved);
+    } catch (error) {
+        console.error('E-Mail-Warteschlange konnte nicht verarbeitet werden:', error.code || error.name);
+    } finally {
+        setTimeout(drainPublicMailQueue, 30_000).unref();
+    }
+}
+
 app.post('/api/withdrawals', async (req, res) => {
     rateLimit(req, 'withdrawal', 10, 60 * 60 * 1000);
     const { id } = req.body || {};
@@ -458,48 +544,34 @@ app.post('/api/withdrawals', async (req, res) => {
     const name = field('name');
     const bookingReference = field('reference');
     const email = field('email');
-    if (!uuid.test(id ?? '') || !name || name.length > 120 || !bookingReference || bookingReference.length > 120 ||
+    if (typeof id !== 'string' || !uuid.test(id) || !name || name.length > 120 || !bookingReference || bookingReference.length > 120 ||
         /[\x00-\x1f\x7f]/.test(name + bookingReference) || email.length > 254 || !emailPattern.test(email)) {
         fail(400, 'Bitte prüfe deinen Namen, die Buchungsangabe und die E-Mail-Adresse.');
     }
-    const inserted = await db.query(
-        'INSERT INTO booking_withdrawals (id, name, booking_reference, email) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING *',
-        [id, name, bookingReference, email]
-    );
-    const entry = inserted.rows[0] ?? (await db.query('SELECT * FROM booking_withdrawals WHERE id=$1', [id])).rows[0];
-    if (!entry || entry.name !== name || entry.booking_reference !== bookingReference || entry.email !== email) {
-        fail(409, 'Bitte lade das Formular erneut, um einen weiteren Widerruf abzugeben.');
-    }
-    const received = withdrawalTime.format(new Date(entry.received_at));
-    const declaration = [
-        'Hiermit widerrufe ich den Vertrag über die folgende KuH-Buchung.',
-        'Buchung: ' + bookingReference, 'Name: ' + name, 'E-Mail: ' + email
-    ].join('\n');
-    const receipt = [
-        'KuH · Eingangsbestätigung zum Widerruf', 'Verein Aktiver Musiker 2009 e. V.',
-        '', 'Eingang am ' + received + ' Uhr (Ortszeit Staßfurt)', 'Vorgangsnummer: ' + id,
-        '', declaration
-    ].join('\n');
     const saved = await readSettings();
-    async function sendNotice(alreadySent, to, subject, body, kind) {
-        if (alreadySent) return true;
-        try {
-            return await sendEmail(saved, to, subject, body, 'kuh-withdrawal/' + id + '/' + kind);
-        } catch (error) {
-            console.error('Widerrufs-E-Mail fehlgeschlagen:', error.status || error.name);
-            return false;
+    const entry = await transaction(async client => {
+        const { rows: [inserted] } = await client.query(
+            'INSERT INTO booking_withdrawals (id, name, booking_reference, email) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING *',
+            [id, name, bookingReference, email]
+        );
+        const value = inserted ?? (await client.query('SELECT * FROM booking_withdrawals WHERE id=$1', [id])).rows[0];
+        if (!value || value.name !== name || value.booking_reference !== bookingReference || value.email !== email) {
+            fail(409, 'Bitte lade das Formular erneut, um einen weiteren Widerruf abzugeben.');
         }
-    }
-    const [emailSent, teamSent] = await Promise.all([
-        sendNotice(entry.customer_email_sent, email, 'KuH: Eingang deines Widerrufs', receipt, 'receipt'),
-        sendNotice(entry.team_email_sent, displaySettings(saved).approvalEmail || kuhEmail,
-            'KuH: Neuer Widerruf', receipt + (site ? '\n\n' + new URL('/admin.html#admin-widerrufe', site).href : ''), 'team')
+        if (inserted && mailConfigured(displaySettings(saved))) {
+            await enqueuePublicMail(client, 'withdrawal-receipt', value.id);
+            await enqueuePublicMail(client, 'withdrawal-team', value.id);
+        }
+        return value;
+    });
+    const [emailSent] = await Promise.all([
+        deliverPublicMail('withdrawal-receipt', entry.id, saved),
+        deliverPublicMail('withdrawal-team', entry.id, saved)
     ]);
-    if (emailSent || teamSent) {
-        await db.query(`UPDATE booking_withdrawals SET customer_email_sent = customer_email_sent OR $2,
-                        team_email_sent = team_email_sent OR $3 WHERE id=$1`, [id, emailSent, teamSent]);
-    }
-    res.json({ receipt, emailSent });
+    const queued = emailSent ? false : (await db.query(`
+        SELECT 1 FROM public_mail_jobs WHERE kind='withdrawal-receipt' AND object_id=$1 AND expires_at > CURRENT_TIMESTAMP
+    `, [entry.id])).rows.length > 0;
+    res.json({ receipt: withdrawalReceipt(entry), emailSent: emailSent || entry.customer_email_sent, emailQueued: queued });
 });
 
 app.post('/api/bookings', async (req, res) => {
@@ -509,8 +581,8 @@ app.post('/api/bookings', async (req, res) => {
     const { id } = req.body;
     const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body.email === 'string' ? req.body.email.trim() : '';
-    if (!uuid.test(id) || !name || name.length > 100 || /[\r\n]/.test(name) ||
-        email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Bitte Name und gültige E-Mail-Adresse angeben.');
+    if (typeof id !== 'string' || !uuid.test(id) || !name || name.length > 100 || /[\x00-\x1f\x7f]/.test(name) ||
+        email.length > 254 || !emailPattern.test(email)) fail(400, 'Bitte Name und gültige E-Mail-Adresse angeben.');
     if (hour + hours > 24) fail(400, 'Eine Buchung muss am selben Tag enden.');
     const cents = 500 + (hours - 1) * 300;
     const saved = await readSettings();
@@ -539,13 +611,17 @@ app.post('/api/bookings', async (req, res) => {
             [id, room, day, hour, hour + hours]
         );
         if (rows.length !== hours) fail(409, 'Diese Zeit ist inzwischen vergeben. Bitte wähle einen anderen Termin.');
+        if (mailConfigured(settings)) {
+            await enqueuePublicMail(client, settings.approvalRequired ? 'request' : 'booking', insert.rows[0].id);
+        }
         return insert.rows[0];
     });
     if (booking.approval_status === 'pending') {
-        await notifyApproval(booking, saved);
+        await deliverPublicMail('request', booking.id, saved);
         return res.status(202).json({ status: 'pending', reference: reference(booking.id), room: rooms.get(room), day, hour, hours, cents });
     }
-    const emailSent = await confirmByEmail(booking, saved);
+    const emailSent = booking.email_sent ||
+        (booking.approval_status === 'direct' && await deliverPublicMail('booking', booking.id, saved));
     res.status(201).json({
         reference: reference(booking.id), room: rooms.get(room), day, hour, hours, cents, emailSent,
         paypal: paypalLink(settings, booking)
@@ -811,7 +887,15 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
     if (booking && (action === 'paid' || action === 'retry-payment-mail')) {
         return res.json({ ok: true, emailSent: await confirmPaymentByEmail(booking, await readSettings()) });
     }
-    if (booking) return res.json({ ok: true, emailSent: await notifyApproval(booking, await readSettings()) });
+    if (booking) {
+        const saved = await readSettings();
+        if (action === 'retry-mail' && !booking.cancelled && ['direct', 'pending'].includes(booking.approval_status)) {
+            const kind = booking.approval_status === 'pending' ? 'request' : 'booking';
+            if (mailConfigured(displaySettings(saved))) await enqueuePublicMail(db, kind, booking.id);
+            return res.json({ ok: true, emailSent: await deliverPublicMail(kind, booking.id, saved) });
+        }
+        return res.json({ ok: true, emailSent: await notifyApproval(booking, saved) });
+    }
     res.json({ ok: true });
 });
 
@@ -831,5 +915,6 @@ app.use((error, req, res, next) => {
 const server = app.listen(port, process.env.BIND_HOST || '0.0.0.0');
 server.on('listening', () => {
     console.log(`KuH läuft auf Port ${server.address().port}.`);
+    void drainPublicMailQueue();
     if (production && site && process.env.BOOKING_REMINDERS_ENABLED === 'true') void sendBookingRequestReminder();
 });

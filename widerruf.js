@@ -41,9 +41,13 @@ confirm.addEventListener('click', async () => {
         const result = await response.json();
         if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
         review.hidden = true;
-        status.textContent = result.emailSent
-            ? 'Dein Widerruf ist eingegangen. Wir haben dir die Eingangsbestätigung per E-Mail geschickt.'
-            : 'Dein Widerruf ist eingegangen. Bitte lade die Eingangsbestätigung herunter. Der E-Mail-Versand war gerade nicht möglich.';
+        if (result.emailSent) {
+            status.textContent = 'Dein Widerruf ist eingegangen. Wir haben dir die Eingangsbestätigung per E-Mail geschickt.';
+        } else if (result.emailQueued) {
+            status.textContent = 'Dein Widerruf ist eingegangen. Du kannst den Beleg jetzt herunterladen. Die E-Mail ist zum Versand vorgemerkt.';
+        } else {
+            status.textContent = 'Dein Widerruf ist eingegangen. Bitte lade die Eingangsbestätigung herunter. Der E-Mail-Versand war gerade nicht möglich.';
+        }
         download.href = URL.createObjectURL(new Blob([result.receipt], { type: 'text/plain;charset=utf-8' }));
         download.hidden = false;
         download.focus();
