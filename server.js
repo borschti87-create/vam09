@@ -11,6 +11,7 @@ import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking
 import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from './public-mail-queue.js';
 import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
 import { adminSessionSchema, createAdminSession, touchAdminSession, deleteExpiredAdminSessions } from './admin-sessions.js';
+import { adminMailSchema, enqueueAdminMail, deleteAdminMail, adminMailSent, deliverAdminMail } from './booking-admin-mail.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -84,6 +85,7 @@ const schema = `
     ${bookingReminderSchema}
     ${publicMailSchema}
     ${adminSessionSchema}
+    ${adminMailSchema}
 `;
 await (localDb ? localDb.exec(schema) : postgres.query(schema));
 
@@ -93,6 +95,8 @@ async function enforceBookingRetention() {
         await deleteExpiredBookingContacts(db);
         const expiredMail = await db.query('DELETE FROM public_mail_jobs WHERE expires_at <= CURRENT_TIMESTAMP');
         if ((expiredMail.rowCount ?? expiredMail.affectedRows) > 0) console.warn('Öffentliche E-Mail-Aufträge sind ohne bestätigten Versand abgelaufen.');
+        const expiredAdminMail = await db.query('DELETE FROM booking_admin_mail_jobs WHERE expires_at <= CURRENT_TIMESTAMP');
+        if ((expiredAdminMail.rowCount ?? expiredAdminMail.affectedRows) > 0) console.warn('KuH-Entscheidungs- oder Zahlungsmails sind ohne bestätigten Versand abgelaufen.');
         await db.query("DELETE FROM public_mail_attempts WHERE attempted_at <= CURRENT_TIMESTAMP - INTERVAL '24 hours'");
         await db.query("DELETE FROM booking_withdrawals WHERE processed_at <= CURRENT_TIMESTAMP - INTERVAL '1 month'");
     } catch (error) {
@@ -385,7 +389,7 @@ function bookingDetails(booking) {
     };
 }
 
-async function confirmByEmail(booking, saved) {
+async function confirmByEmail(booking, saved, client = db) {
     if (booking.email_sent || booking.cancelled) return booking.email_sent;
     const settings = displaySettings(saved);
     if (!booking.email || !settings.emailEnabled || !settings.emailFrom || !settings.emailKeySet) return false;
@@ -400,7 +404,7 @@ async function confirmByEmail(booking, saved) {
         const attachments = [{ filename: `KuH-Buchungsbeleg-${ref}.pdf`, content: Buffer.from(pdf).toString('base64') }];
         const sent = await sendEmail(saved, booking.email, `Deine KuH-Buchung ${ref}`, text, `kuh-booking/${booking.id}`, { html, attachments });
         if (!sent) return false;
-        await db.query('UPDATE bookings SET email_sent=true WHERE id=$1', [booking.id]);
+        await client.query('UPDATE bookings SET email_sent=true WHERE id=$1', [booking.id]);
         return true;
     } catch (error) {
         console.error('Buchungs-E-Mail fehlgeschlagen:', error.message);
@@ -408,10 +412,7 @@ async function confirmByEmail(booking, saved) {
     }
 }
 
-async function notifyApproval(booking, saved) {
-    const pending = booking.approval_status === 'pending';
-    if (booking.cancelled) return notifyNegativeDecision(booking, saved);
-    if (!pending) return confirmByEmail(booking, saved);
+async function notifyBookingRequest(booking, saved) {
     if (booking.request_email_sent) return true;
     const address = displaySettings(saved).approvalEmail;
     if (!address) return false;
@@ -436,7 +437,7 @@ async function notifyApproval(booking, saved) {
     }
 }
 
-async function notifyNegativeDecision(booking, saved) {
+async function notifyNegativeDecision(booking, saved, client) {
     const rejected = booking.approval_status === 'rejected';
     const sentColumn = rejected ? 'email_sent' : 'cancellation_email_sent';
     if (booking[sentColumn]) return true;
@@ -451,7 +452,7 @@ async function notifyNegativeDecision(booking, saved) {
     const key = booking.decision_email_id ? `kuh-decision/${booking.decision_email_id}` : `kuh-rejected/${booking.id}/${addressHash}`;
     try {
         const sent = await sendEmail(saved, booking.email, subject, body, key);
-        if (sent) await db.query(`UPDATE bookings SET ${sentColumn}=true WHERE id=$1 AND decision_email_id IS NOT DISTINCT FROM $2::uuid`,
+        if (sent) await client.query(`UPDATE bookings SET ${sentColumn}=true WHERE id=$1 AND decision_email_id IS NOT DISTINCT FROM $2::uuid`,
             [booking.id, booking.decision_email_id]);
         return sent;
     } catch (error) {
@@ -460,7 +461,7 @@ async function notifyNegativeDecision(booking, saved) {
     }
 }
 
-async function confirmPaymentByEmail(booking, saved) {
+async function confirmPaymentByEmail(booking, saved, client) {
     if (booking.payment_email_sent) return true;
     const ref = reference(booking.id);
     const date = booking.day.split('-').reverse().join('.');
@@ -474,7 +475,7 @@ async function confirmPaymentByEmail(booking, saved) {
         const sent = await sendEmail(saved, booking.email, `KuH: Zahlung bestätigt · ${ref}`, body,
             `kuh-payment/${booking.payment_email_id}`);
         if (sent) {
-            await db.query('UPDATE bookings SET payment_email_sent=true WHERE id=$1 AND payment_email_id=$2 AND paid',
+            await client.query('UPDATE bookings SET payment_email_sent=true WHERE id=$1 AND payment_email_id=$2 AND paid',
                 [booking.id, booking.payment_email_id]);
         }
         return sent;
@@ -524,7 +525,12 @@ async function deliverPublicMail(kind, id, saved) {
             if (!sent) {
                 const to = request ? settings.approvalEmail : booking.email;
                 if (!to || !await reserve(to)) return false;
-                sent = request ? await notifyApproval(booking, saved) : await confirmByEmail(booking, saved);
+                sent = request ? await notifyBookingRequest(booking, saved) : await transaction(async client => {
+                    const { rows: [current] } = await client.query(
+                        'SELECT *, day::text AS day FROM bookings WHERE id=$1 FOR UPDATE', [id]);
+                    if (!current || current.cancelled || current.contact_deleted_at || current.approval_status !== 'direct') return false;
+                    return confirmByEmail(current, saved, client);
+                });
             }
         } else {
             const receipt = kind === 'withdrawal-receipt';
@@ -553,10 +559,37 @@ async function deliverPublicMail(kind, id, saved) {
     }
 }
 
-async function drainPublicMailQueue() {
+let adminMailSending = false;
+async function sendQueuedAdminMail(id, kind, saved, force = false) {
+    if (adminMailSending || !mailConfigured(displaySettings(saved))) return false;
+    adminMailSending = true;
+    try {
+        return await deliverAdminMail(transaction, id, kind, force, (client, booking) => {
+            if (kind === 'payment') return confirmPaymentByEmail(booking, saved, client);
+            return booking.cancelled ? notifyNegativeDecision(booking, saved, client) : confirmByEmail(booking, saved, client);
+        });
+    } catch (error) {
+        console.error('E-Mail aus der Buchungsverwaltung fehlgeschlagen:', error.status || error.code || error.name);
+        return false;
+    } finally {
+        adminMailSending = false;
+    }
+}
+
+async function drainMailQueues() {
     try {
         const saved = await readSettings();
         if (!mailConfigured(displaySettings(saved))) return;
+        const { rows: adminJobs } = await db.query(`
+            SELECT job.booking_id, job.kind FROM booking_admin_mail_jobs AS job
+            WHERE job.next_attempt_at <= CURRENT_TIMESTAMP AND job.expires_at > CURRENT_TIMESTAMP
+              AND (job.kind <> 'payment' OR NOT EXISTS (
+                  SELECT 1 FROM booking_admin_mail_jobs AS decision
+                  WHERE decision.booking_id=job.booking_id AND decision.kind='decision' AND decision.expires_at > CURRENT_TIMESTAMP
+              ))
+            ORDER BY job.next_attempt_at, job.booking_id, job.kind LIMIT 5
+        `);
+        for (const job of adminJobs) await sendQueuedAdminMail(job.booking_id, job.kind, saved);
         const { rows } = await db.query(`
             SELECT kind, object_id FROM public_mail_jobs
             WHERE next_attempt_at <= CURRENT_TIMESTAMP AND expires_at > CURRENT_TIMESTAMP
@@ -566,7 +599,7 @@ async function drainPublicMailQueue() {
     } catch (error) {
         console.error('E-Mail-Warteschlange konnte nicht verarbeitet werden:', error.code || error.name);
     } finally {
-        setTimeout(drainPublicMailQueue, 30_000).unref();
+        setTimeout(drainMailQueues, 30_000).unref();
     }
 }
 
@@ -758,7 +791,11 @@ const monthBookingFilters = {
 };
 const adminBookingColumns = `id, room, start_hour, hours, name, email, cents, cancelled, paid, email_sent, approval_status,
     request_email_sent, contact_deleted_at IS NOT NULL AS contact_deleted, payment_email_sent,
-    rejection_reason, cancellation_reason, cancellation_email_sent, decision_email_id IS NOT NULL AS has_decision_email`;
+    rejection_reason, cancellation_reason, cancellation_email_sent, decision_email_id IS NOT NULL AS has_decision_email,
+    EXISTS (SELECT 1 FROM booking_admin_mail_jobs WHERE booking_id=bookings.id
+        AND kind='decision' AND expires_at > CURRENT_TIMESTAMP) AS decision_email_pending,
+    EXISTS (SELECT 1 FROM booking_admin_mail_jobs WHERE booking_id=bookings.id
+        AND kind='payment' AND expires_at > CURRENT_TIMESTAMP) AS payment_email_pending`;
 const bookingCounts = Object.entries(monthBookingFilters)
     .map(([key, filter]) => `COUNT(*) FILTER (WHERE ${filter})::int AS ${key}`).join(', ');
 
@@ -925,30 +962,38 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
     }
     const reason = typeof rawReason === 'string' ? rawReason.trim() || null : null;
     let auditAction;
+    let mailKind;
     const booking = await transaction(async client => {
         const { rows } = await client.query('SELECT *, day::text AS day FROM bookings WHERE id=$1 FOR UPDATE', [id]);
         if (!rows.length) fail(404, 'Buchung nicht gefunden.');
         const current = rows[0];
+        async function queueMail(booking, kind, replace = false) {
+            mailKind = kind;
+            if (booking.email && !booking.contact_deleted_at && !adminMailSent(booking, kind)) {
+                await enqueueAdminMail(client, id, kind, replace);
+            }
+            return booking;
+        }
         if (current.contact_deleted_at && !['paid', 'unpaid'].includes(action)) fail(409, 'Die Kontaktdaten zu diesem Termin wurden gelöscht.');
         if (action === 'retry-mail') {
             if (current.cancelled && current.approval_status !== 'rejected' && !current.decision_email_id) fail(409, 'Für diese stornierte Buchung gibt es keine E-Mail zum Nachsenden.');
-            return current;
+            return current.cancelled || current.approval_status === 'approved' ? queueMail(current, 'decision') : current;
         }
         if (action === 'correct-reason') {
             if (!current.cancelled) fail(409, 'Diese Buchung wurde weder abgelehnt noch storniert.');
             const rejected = current.approval_status === 'rejected';
             const reasonColumn = rejected ? 'rejection_reason' : 'cancellation_reason';
             const sentColumn = rejected ? 'email_sent' : 'cancellation_email_sent';
-            if (current[reasonColumn] === reason && (rejected || current.decision_email_id)) return current;
+            if (current[reasonColumn] === reason && (rejected || current.decision_email_id)) return queueMail(current, 'decision');
             const decisionEmailId = randomUUID();
             await client.query(`UPDATE bookings SET ${reasonColumn}=$2, ${sentColumn}=false, decision_email_id=$3 WHERE id=$1`, [id, reason, decisionEmailId]);
-            return { ...current, [reasonColumn]: reason, [sentColumn]: false, decision_email_id: decisionEmailId };
+            return queueMail({ ...current, [reasonColumn]: reason, [sentColumn]: false, decision_email_id: decisionEmailId }, 'decision', true);
         }
         if (action === 'approve' || action === 'reject') {
             const state = action === 'approve' ? 'approved' : 'rejected';
-            if (current.approval_status === state && !current.cancelled) return current;
+            if (current.approval_status === state && !current.cancelled) return queueMail(current, 'decision');
             if (action === 'reject' && current.approval_status === 'rejected') {
-                if (current.rejection_reason === reason) return current;
+                if (current.rejection_reason === reason) return queueMail(current, 'decision');
                 fail(409, 'Diese Anfrage ist bereits abgelehnt. Nutze „Begründung korrigieren“, um einen neuen Text zu senden.');
             }
             if (current.approval_status !== 'pending') fail(409, 'Diese Anfrage wurde bereits entschieden.');
@@ -959,9 +1004,11 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
                 [id, state, state === 'rejected', rejectionReason, decisionEmailId]);
             if (state === 'rejected') await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
             auditAction = state === 'approved' ? 'booking.approved' : 'booking.rejected';
-            return { ...current, approval_status: state, cancelled: state === 'rejected', rejection_reason: rejectionReason, decision_email_id: decisionEmailId };
+            await client.query("DELETE FROM public_mail_jobs WHERE kind='request' AND object_id=$1", [id]);
+            return queueMail({ ...current, approval_status: state, cancelled: state === 'rejected',
+                rejection_reason: rejectionReason, decision_email_id: decisionEmailId }, 'decision', true);
         }
-        if (action === 'cancel' && current.cancelled && current.approval_status !== 'rejected' && current.decision_email_id && current.cancellation_reason === reason) return current;
+        if (action === 'cancel' && current.cancelled && current.approval_status !== 'rejected' && current.decision_email_id && current.cancellation_reason === reason) return queueMail(current, 'decision');
         if (current.cancelled || current.approval_status === 'pending') fail(409, 'Diese Buchung ist nicht aktiv.');
         if (action === 'paid' || action === 'retry-payment-mail') {
             if (action === 'retry-payment-mail' && !current.paid) fail(409, 'Für diese Buchung wurde noch keine Zahlung verbucht.');
@@ -971,7 +1018,7 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
                 if (!current.paid) auditAction = 'booking.payment.recorded';
             }
             if (current.contact_deleted_at) return;
-            return { ...current, payment_email_id: emailId };
+            return queueMail({ ...current, payment_email_id: emailId }, 'payment');
         }
         if (action === 'cancel') {
             if (rows[0].paid) fail(409, 'Bitte zuerst die Zahlung erstatten und den Zahlungsstatus zurücksetzen.');
@@ -979,24 +1026,29 @@ app.post('/api/admin/bookings/:id', async (req, res) => {
             await client.query('UPDATE bookings SET cancelled=true, cancellation_reason=$2, decision_email_id=$3 WHERE id=$1', [id, reason, decisionEmailId]);
             await client.query('UPDATE slots SET booking_id=NULL WHERE booking_id=$1', [id]);
             auditAction = 'booking.cancelled';
-            return { ...current, cancelled: true, cancellation_reason: reason, decision_email_id: decisionEmailId };
+            await client.query("DELETE FROM public_mail_jobs WHERE kind='booking' AND object_id=$1", [id]);
+            return queueMail({ ...current, cancelled: true, cancellation_reason: reason, decision_email_id: decisionEmailId }, 'decision', true);
         } else {
             await client.query('UPDATE bookings SET paid=false, payment_email_id=NULL, payment_email_sent=false WHERE id=$1', [id]);
+            await deleteAdminMail(client, id, 'payment');
             if (current.paid) auditAction = 'booking.payment.reset';
         }
     });
     if (auditAction) logAuditEvent(auditAction, reference(id));
-    if (booking && (action === 'paid' || action === 'retry-payment-mail')) {
-        return res.json({ ok: true, emailSent: await confirmPaymentByEmail(booking, await readSettings()) });
-    }
-    if (booking) {
+    if (booking && mailKind) {
         const saved = await readSettings();
-        if (action === 'retry-mail' && !booking.cancelled && ['direct', 'pending'].includes(booking.approval_status)) {
-            const kind = booking.approval_status === 'pending' ? 'request' : 'booking';
-            if (mailConfigured(displaySettings(saved))) await enqueuePublicMail(db, kind, booking.id);
-            return res.json({ ok: true, emailSent: await deliverPublicMail(kind, booking.id, saved) });
-        }
-        return res.json({ ok: true, emailSent: await notifyApproval(booking, saved) });
+        const force = action === 'retry-mail' || action === 'retry-payment-mail';
+        const emailSent = adminMailSent(booking, mailKind) || await sendQueuedAdminMail(id, mailKind, saved, force);
+        const queued = !emailSent && (await db.query(`
+            SELECT 1 FROM booking_admin_mail_jobs WHERE booking_id=$1 AND kind=$2 AND expires_at > CURRENT_TIMESTAMP
+        `, [id, mailKind])).rows.length > 0;
+        return res.json({ ok: true, emailSent, ...(queued ? { emailQueued: true } : {}) });
+    }
+    if (booking && action === 'retry-mail') {
+        const saved = await readSettings();
+        const kind = booking.approval_status === 'pending' ? 'request' : 'booking';
+        if (mailConfigured(displaySettings(saved))) await enqueuePublicMail(db, kind, booking.id);
+        return res.json({ ok: true, emailSent: await deliverPublicMail(kind, booking.id, saved) });
     }
     res.json({ ok: true });
 });
@@ -1020,6 +1072,6 @@ app.use((error, req, res, next) => {
 const server = app.listen(port, process.env.BIND_HOST || '0.0.0.0');
 server.on('listening', () => {
     console.log(`KuH läuft auf Port ${server.address().port}.`);
-    void drainPublicMailQueue();
+    void drainMailQueues();
     if (production && site && process.env.BOOKING_REMINDERS_ENABLED === 'true') void sendBookingRequestReminder();
 });

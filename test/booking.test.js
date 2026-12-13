@@ -235,10 +235,11 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     assert.deepEqual(yearTotals.times, [{ month: Number(tomorrow.slice(5, 7)), free: 2 }]);
     assert.deepEqual(yearTotals.bookings, [{ month: Number(tomorrow.slice(5, 7)), booked: 1, unpaid: 1, cancelled: 0, rejected: 0, pending: 0 }]);
     assert.equal((await api(action, 'POST', { action: 'retry-payment-mail' }, true)).status, 409);
-    assert.deepEqual((await api(action, 'POST', { action: 'paid' }, true)).body, { ok: true, emailSent: false });
+    assert.deepEqual((await api(action, 'POST', { action: 'paid' }, true)).body, { ok: true, emailSent: false, emailQueued: true });
     const paidBooking = (await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).body.bookings[0];
     assert.equal(paidBooking.paid, true);
     assert.equal(paidBooking.payment_email_sent, false);
+    assert.equal(paidBooking.payment_email_pending, true);
     assert.deepEqual((await api(action, 'POST', { action: 'retry-payment-mail' }, true)).body, { ok: true, emailSent: true });
     assert.equal((await api(`/api/admin/schedule?day=${tomorrow}`, 'GET', undefined, true)).body.bookings[0].payment_email_sent, true);
     assert.equal((await api(action, 'POST', { action: 'cancel' }, true)).status, 409);
@@ -311,7 +312,7 @@ test('Öffnungszeiten, konkurrierende Reservierungen und Verwaltung', async t =>
     const candidateMonth = candidate.day.slice(0, 7);
     assert.deepEqual((await monthDetails('pending', candidateMonth)).body.bookings.map(booking => booking.id), [candidate.id]);
     assert.equal((await api(candidatePath, 'POST', { action: 'reject', reason: 'x'.repeat(501) }, true)).status, 400);
-    assert.deepEqual((await api(candidatePath, 'POST', { action: 'reject', reason: 'Der Raum wird an diesem Tag gewartet.' }, true)).body, { ok: true, emailSent: false });
+    assert.deepEqual((await api(candidatePath, 'POST', { action: 'reject', reason: 'Der Raum wird an diesem Tag gewartet.' }, true)).body, { ok: true, emailSent: false, emailQueued: true });
     assert.deepEqual((await api(candidatePath, 'POST', { action: 'retry-mail' }, true)).body, { ok: true, emailSent: true });
     assert.equal((await api(candidatePath, 'POST', { action: 'reject', reason: 'Test Test Test' }, true)).status, 409);
     assert.deepEqual((await api(candidatePath, 'POST', { action: 'correct-reason', reason: 'Test Test Test' }, true)).body, { ok: true, emailSent: true });

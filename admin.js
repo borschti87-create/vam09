@@ -150,7 +150,11 @@ async function performBookingAction(booking, payload, button, errorStatus = mess
     button.disabled = true;
     try {
         const result = await api(`/api/admin/bookings/${booking.id}`, payload);
-        if (action === 'retry-payment-mail') {
+        if (result.emailQueued) {
+            message.textContent = ['paid', 'retry-payment-mail'].includes(action)
+                ? 'Zahlung verbucht. Die Bestätigung ist zum Versand vorgemerkt.'
+                : 'Gespeichert. Die E-Mail ist zum Versand vorgemerkt.';
+        } else if (action === 'retry-payment-mail') {
             message.textContent = result.emailSent ? 'Zahlungsbestätigung verschickt.' : 'Zahlungsbestätigung konnte nicht verschickt werden. Prüfe den regulären Mailversand.';
         } else if (action === 'paid') {
             message.textContent = result.emailSent === false
@@ -240,6 +244,8 @@ function displayBooking(booking) {
     if (!booking.contact_deleted && retryMail) {
         actions.append(bookingAction(booking, 'E-Mail erneut versuchen', 'retry-mail'));
     }
+    if (booking.decision_email_pending) card.append(text('p', 'Buchungs-E-Mail · Versand ausstehend'));
+    if (booking.payment_email_pending) card.append(text('p', 'Zahlungsbestätigung · Versand ausstehend'));
     if (actions.childElementCount) card.append(actions);
     return card;
 }

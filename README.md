@@ -35,6 +35,8 @@ Für die manuelle Freigabe zuerst die verifizierte Absenderadresse und einen Res
 
 Mit `BOOKING_REMINDERS_ENABLED=true` erhält die hinterlegte Vereinsadresse in der Produktionsumgebung eine Sammelmail, wenn Buchungsanfragen offen sind. Die Mail nennt die Anzahl und verlinkt auf „Offene Anfragen“. Nach erfolgreicher Übergabe an Resend verschickt der Server frühestens 24 Stunden später eine weitere Erinnerung. Die Funktion nur beim aktuell genutzten Hostingdienst aktivieren. Regulärer Mailversand und die öffentliche URL müssen eingerichtet sein.
 
+Zusage, Absage, Storno und Zahlungsbestätigung erhalten mit der Statusänderung einen Versandauftrag. Wenn der Maildienst den Auftrag nicht annimmt, versucht die Anwendung den Versand erneut. Im Dashboard ist ein wartender Versand separat gekennzeichnet. Nach 23 Stunden endet der automatische Wiederholungszeitraum. Über die Buchungsverwaltung kann der Vorstand den Versand erneut anstoßen.
+
 Unter **Logs** der Nodion-Anwendung nach `vam09.audit` filtern, um fehlgeschlagene Anmeldungen und Änderungen von Buchungs- oder Zahlungsstatus nachzuvollziehen. Die Zeitstempel stehen in UTC. Bei Buchungsaktionen wird die Referenz aus dem Buchungsbeleg protokolliert.
 
 Bestätigungs-E-Mails enthalten einen PDF-Buchungsbeleg. Der Kalender entfernt Namen und E-Mail-Adressen einen Kalendermonat nach Terminende beim Serverstart und anschließend stündlich. Buchungsnummer, Termin, Betrag und Status bleiben für die Zuordnung der Zahlungen erhalten. Für Aufbewahrung und Löschung von Abrechnungsunterlagen, versandten E-Mails und Sicherungskopien ist der Verein zuständig.
