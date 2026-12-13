@@ -13,6 +13,11 @@ test('Verifiziertes PostgreSQL-TLS hat Vorrang vor unsicheren URL-Optionen', () 
     assert.equal(connectionParameters.host, 'booking.internal');
     assert.equal(connectionParameters.application_name, 'test-app');
     assert.deepEqual(postgresConfig(url, false), { connectionString: url });
+    const dedicated = new pg.Client(postgresConfig(url, true, { host: 'tls.booking.example', port: '5433' }));
+    assert.equal(dedicated.host, 'tls.booking.example');
+    assert.equal(dedicated.port, 5433);
+    assert.throws(() => postgresConfig(url, true, { host: 'wrong/path' }));
+    assert.throws(() => postgresConfig(url, true, { port: '65536' }));
     assert.throws(() => postgresConfig('postgres://test@booking.internal/db?host=another.internal', true));
 });
 

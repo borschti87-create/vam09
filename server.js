@@ -33,7 +33,10 @@ const databasePoolSize = 5;
 const readPublicCalendar = createPublicCalendarReadLimit(databasePoolSize - 2);
 const postgres = process.env.DATABASE_URL
     ? new pg.Pool({
-        ...postgresConfig(process.env.DATABASE_URL, process.env.DATABASE_REQUIRE_TLS === 'true'),
+        ...postgresConfig(process.env.DATABASE_URL, process.env.DATABASE_REQUIRE_TLS === 'true', {
+            host: process.env.DATABASE_TLS_HOST,
+            port: process.env.DATABASE_TLS_PORT
+        }),
         application_name: 'vam09-web',
         max: databasePoolSize,
         connectionTimeoutMillis: 10000

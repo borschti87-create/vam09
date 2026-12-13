@@ -6,7 +6,10 @@ const connectionString = process.env.DATABASE_MIGRATION_URL;
 if (!connectionString) throw new Error('Für Schemaänderungen ist DATABASE_MIGRATION_URL erforderlich.');
 
 const client = new pg.Client({
-    ...postgresConfig(connectionString, process.env.DATABASE_REQUIRE_TLS === 'true'),
+    ...postgresConfig(connectionString, process.env.DATABASE_REQUIRE_TLS === 'true', {
+        host: process.env.DATABASE_TLS_HOST,
+        port: process.env.DATABASE_TLS_PORT
+    }),
     application_name: 'vam09-schema-migration',
     connectionTimeoutMillis: 10000
 });

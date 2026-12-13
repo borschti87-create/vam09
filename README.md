@@ -23,7 +23,7 @@ Die Vereinswebsite und der aktive KuH-Kalender laufen bei Nodion. Der alte Rende
 
 ### PostgreSQL bei Nodion
 
-Nach Aktivierung von **Private TLS** und Prüfung des von Nodion angegebenen privaten Hostnamens `DATABASE_REQUIRE_TLS=true` für die App setzen und neu deployen. Die App prüft die Zertifikatskette und den Hostnamen. Die aktive Verbindung lässt sich in `pg_stat_activity` unter `vam09-web` und in `pg_stat_ssl` prüfen.
+Nach Aktivierung von **Private TLS** und Prüfung des von Nodion angegebenen privaten Hostnamens `DATABASE_REQUIRE_TLS=true` für die App setzen und neu deployen. Wenn Nodion für TLS eine eigene Adresse oder einen anderen Port anzeigt, zusätzlich `DATABASE_TLS_HOST` und `DATABASE_TLS_PORT` aus **Private TLS** übernehmen. Die App prüft die Zertifikatskette und den Hostnamen. Die aktive Verbindung lässt sich in `pg_stat_activity` unter `vam09-web` und in `pg_stat_ssl` prüfen.
 
 Die Datenbankrolle `vam09_app` ohne Administratorrechte und Rollenmitgliedschaften getrennt anlegen. Das [Berechtigungsskript](migrations/002-booking-runtime-grants.sql) als Schemaeigentümer ausführen. Die App erhält ausschließlich die private `DATABASE_URL` für diese Rolle und `DATABASE_SCHEMA_EXTERNAL=true`. Alte privilegierte Datenbankbindungen aus der App-Umgebung entfernen. Nach dem Wechsel Datenbankrolle, TLS, Gesundheitscheck und Buchungskalender prüfen.
 
