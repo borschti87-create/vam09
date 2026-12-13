@@ -362,7 +362,13 @@ function loadWithdrawals() {
             }
         });
         item.append(text('h3', entry.booking_reference), text('p', `${entry.name} · ${entry.email}`),
-            text('p', `Eingang am ${date} Uhr · ${entry.id}`), done);
+            text('p', `Eingang am ${date} Uhr · ${entry.id}`));
+        if (entry.overdue) {
+            const status = document.createElement('p');
+            status.append(text('strong', 'Seit mindestens 7 Tagen offen'));
+            item.append(status);
+        }
+        item.append(done);
         return item;
     }, 'Zurzeit gibt es keine offenen Widerrufe.');
 }
@@ -407,6 +413,7 @@ async function showPanel() {
     await Promise.all([load(), loadMonth(), loadSettings(), loadRequests(), loadWithdrawals()]);
     if (!linkedApproval.hidden) document.querySelector('#admin-zusage-titel').focus();
     else if (location.hash === '#admin-anfragen') document.querySelector('#admin-anfragen-titel').focus();
+    else if (location.hash === '#admin-widerrufe') document.querySelector('#admin-widerrufe-titel').focus();
     else document.getElementById(`buchung-${deepLink.get('anfrage')}`)?.focus();
 }
 

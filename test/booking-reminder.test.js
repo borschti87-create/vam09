@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
-import { bookingReminderSchema, remindAboutOpenBookingRequests } from '../booking-reminder.js';
+import { bookingReminderSchema, remindAboutOpenBookingRequests, remindAboutOverdueWithdrawals } from '../booking-reminder.js';
 
 test('Sammelmail bündelt offene Anfragen und hält die Versandfrist je Datenbank ein', async () => {
     const db = new PGlite();
@@ -51,6 +51,53 @@ test('Sammelmail bündelt offene Anfragen und hält die Versandfrist je Datenban
         assert.equal(messages.length, 3);
         assert.match(messages[2][1], /noch eine Anfrage offen/);
         assert.notEqual(messages[2][2], messages[1][2]);
+    } finally {
+        await db.close();
+    }
+});
+
+test('Widerrufserinnerung berücksichtigt nur alte offene Vorgänge und hat ihren eigenen Tagesrhythmus', async () => {
+    const db = new PGlite();
+    try {
+        await db.exec(`
+            CREATE TABLE bookings (approval_status text, cancelled boolean, contact_deleted_at timestamptz);
+            INSERT INTO bookings VALUES ('pending', false, NULL);
+            CREATE TABLE booking_withdrawals (received_at timestamptz, processed_at timestamptz);
+            ${bookingReminderSchema}
+        `);
+        const now = new Date(Date.now() + 60_000);
+        await db.query(`INSERT INTO booking_withdrawals VALUES
+            ($1::timestamptz - INTERVAL '168 hours' + INTERVAL '1 second', NULL),
+            ($1::timestamptz - INTERVAL '200 hours', $1)`, [now.toISOString()]);
+        const url = new URL('https://kuh.example.invalid/admin.html#admin-widerrufe');
+        const messages = [];
+        const send = async (...message) => {
+            messages.push(message);
+            return true;
+        };
+        await remindAboutOverdueWithdrawals(db, url, send, now);
+        assert.equal(messages.length, 0);
+
+        await db.query(`INSERT INTO booking_withdrawals VALUES
+            ($1::timestamptz - INTERVAL '168 hours', NULL)`, [now.toISOString()]);
+        await remindAboutOpenBookingRequests(db, new URL('/admin.html#admin-anfragen', url), send, now);
+        await Promise.all([
+            remindAboutOverdueWithdrawals(db, url, send, now),
+            remindAboutOverdueWithdrawals(db, url, send, now)
+        ]);
+
+        assert.equal(messages.length, 2);
+        assert.match(messages[1][0], /Offene Widerrufe/);
+        assert.match(messages[1][1], /Ein Widerruf ist seit mindestens sieben Tagen offen\./);
+        assert.ok(messages[1][1].includes(url.href));
+        assert.match(messages[1][2], /^kuh-withdrawal-reminder\//);
+
+        const tomorrow = new Date(now.getTime() + 24 * 3_600_000);
+        await remindAboutOverdueWithdrawals(db, url, send, new Date(tomorrow.getTime() - 1));
+        assert.equal(messages.length, 2);
+        await db.exec('UPDATE booking_withdrawals SET processed_at=CURRENT_TIMESTAMP');
+        await remindAboutOverdueWithdrawals(db, url, send, tomorrow);
+        assert.equal(messages.length, 2);
     } finally {
         await db.close();
     }

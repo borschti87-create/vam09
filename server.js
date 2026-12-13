@@ -7,7 +7,7 @@ import pg from 'pg';
 import { createBookingReceipt } from './booking-receipt.js';
 import { createBookingEmail } from './booking-email.js';
 import { deleteExpiredBookingContacts } from './booking-retention.js';
-import { bookingReminderSchema, remindAboutOpenBookingRequests } from './booking-reminder.js';
+import { bookingReminderSchema, remindAboutOpenBookingRequests, remindAboutOverdueWithdrawals, withdrawalReminderAge } from './booking-reminder.js';
 import { publicMailSchema, enqueuePublicMail, reservePublicMailAttempt } from './public-mail-queue.js';
 import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
 import { adminSessionSchema, createAdminSession, touchAdminSession, deleteExpiredAdminSessions } from './admin-sessions.js';
@@ -365,18 +365,26 @@ async function sendEmail(saved, to, subject, body, key, { attachments, html, san
     return true;
 }
 
-async function sendBookingRequestReminder() {
+async function sendDashboardReminders() {
     try {
         const saved = await readSettings();
         const { approvalEmail, emailEnabled, emailFrom, emailKeySet } = displaySettings(saved);
         if (!approvalEmail || !emailEnabled || !emailFrom || !emailKeySet) return;
-        const dashboardUrl = new URL('/admin.html#admin-anfragen', site);
-        await remindAboutOpenBookingRequests(db, dashboardUrl,
-            (subject, body, key) => sendEmail(saved, approvalEmail, subject, body, key));
+        const send = (subject, body, key) => sendEmail(saved, approvalEmail, subject, body, key);
+        const reminders = await Promise.allSettled([
+            remindAboutOpenBookingRequests(db, new URL('/admin.html#admin-anfragen', site), send),
+            remindAboutOverdueWithdrawals(db, new URL('/admin.html#admin-widerrufe', site), send)
+        ]);
+        for (const reminder of reminders) {
+            if (reminder.status === 'rejected') {
+                const error = reminder.reason;
+                console.error('KuH-Erinnerungs-E-Mail fehlgeschlagen:', error.status || error.code || error.name);
+            }
+        }
     } catch (error) {
-        console.error('Erinnerung an offene Buchungsanfragen fehlgeschlagen:', error.status || error.code || error.name);
+        console.error('KuH-Erinnerungen konnten nicht vorbereitet werden:', error.code || error.name);
     } finally {
-        setTimeout(sendBookingRequestReminder, 5 * 60 * 1000).unref();
+        setTimeout(sendDashboardReminders, 5 * 60 * 1000).unref();
     }
 }
 
@@ -903,7 +911,8 @@ app.get('/api/admin/withdrawals', async (req, res) => {
     const after = adminPageId(req.query.after);
     const [count, rows] = await Promise.all([
         db.query('SELECT COUNT(*)::int AS total FROM booking_withdrawals WHERE processed_at IS NULL'),
-        db.query(`SELECT id, name, booking_reference, email, received_at
+        db.query(`SELECT id, name, booking_reference, email, received_at,
+                received_at <= CURRENT_TIMESTAMP - ${withdrawalReminderAge} AS overdue
             FROM booking_withdrawals WHERE processed_at IS NULL
               AND ($1::uuid IS NULL OR (received_at, id) > (SELECT received_at, id FROM booking_withdrawals WHERE id=$1))
             ORDER BY received_at, id LIMIT ${adminPageSize + 1}`, [after])
@@ -1073,5 +1082,5 @@ const server = app.listen(port, process.env.BIND_HOST || '0.0.0.0');
 server.on('listening', () => {
     console.log(`KuH läuft auf Port ${server.address().port}.`);
     void drainMailQueues();
-    if (production && site && process.env.BOOKING_REMINDERS_ENABLED === 'true') void sendBookingRequestReminder();
+    if (production && site && process.env.BOOKING_REMINDERS_ENABLED === 'true') void sendDashboardReminders();
 });

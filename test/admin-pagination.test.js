@@ -12,7 +12,7 @@ test('Admin-Listen blättern über mehr als 100 Einträge und erhalten direkte B
             'proberaum', '${day}', 12, 1, 'Test', 'person@example.invalid', 500, 'pending'
         FROM generate_series(1, 110) AS entry;
         INSERT INTO booking_withdrawals (id, name, booking_reference, email, received_at)
-        SELECT id, name, 'TEST', email, TIMESTAMPTZ '${day} 12:00:00+00' FROM bookings;
+        SELECT id, name, 'TEST', email, CURRENT_TIMESTAMP - INTERVAL '8 days' FROM bookings;
         INSERT INTO slots (room, day, hour)
         SELECT 'werkstatt', DATE '${day}' + offset_day, 16 FROM generate_series(0, 29) AS offset_day;
     `;
@@ -102,5 +102,6 @@ test('Admin-Listen blättern über mehr als 100 Einträge und erhalten direkte B
     assert.equal(finished.status, 200);
     const next = await (await get('withdrawals?after=' + id(25))).json();
     assert.equal(next.page.total, 109);
+    assert.ok(next.withdrawals.every(entry => entry.overdue));
     assert.equal(next.withdrawals[0].id, id(26));
 });
