@@ -29,6 +29,29 @@ Die Datenbankrolle `vam09_app` ohne Administratorrechte und Rollenmitgliedschaft
 
 Schemaänderungen vor dem zugehörigen App-Deploy separat über `npm run db:migrate` ausführen. `DATABASE_MIGRATION_URL` nur in der kurzlebigen Migrationsumgebung setzen. Mit `DATABASE_REQUIRE_TLS=true` gilt dort dieselbe Zertifikatsprüfung. Explizite SQL-Migrationen unter `migrations/` nach ihrem eigenen Ablauf anwenden.
 
+### Zwei-Faktor-Anmeldung für den Vorstand
+
+Der Vorstand verwendet weiterhin denselben Benutzernamen und dasselbe Passwort. Jedes Mitglied erhält einen eigenen zufälligen Einrichtungsschlüssel für seine Authenticator-App. Die App erzeugt sechsstellige Zeitcodes mit SHA-1 und 30 Sekunden Gültigkeitsintervall. Bereits verwendete Codes werden pro Einrichtungsschlüssel abgewiesen.
+
+**Aktivierung bei Nodion**
+
+1. [Migration für die Zwei-Faktor-Anmeldung](migrations/003-admin-totp.sql) als Datenbankbetreiber anwenden. Sie gibt der bestehenden App-Rolle Zugriff auf die Tabelle zur Erkennung bereits verwendeter Codes.
+2. Pro Person einmal den folgenden Block in der lokalen Windows PowerShell ausführen. Er legt einen neuen zufälligen Schlüssel mit 32 Base32-Zeichen in die Zwischenablage. Jede Person trägt ihren Schlüssel in ihrer Authenticator-App unter einem Namen wie **VAM09 Vorstand** als zeitbasierten Schlüssel ein. Schlüssel über den Passwortmanager des Vereins oder einen anderen geschützten Kanal bereitstellen.
+
+   ```powershell
+   $kuhAlphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+   $kuhRandom = New-Object byte[] 32
+   $kuhRng = [Security.Cryptography.RandomNumberGenerator]::Create()
+   $kuhRng.GetBytes($kuhRandom)
+   $kuhRng.Dispose()
+   -join ($kuhRandom | ForEach-Object { $kuhAlphabet[$_ -band 31] }) | Set-Clipboard
+   ```
+
+3. Alle Einrichtungsschlüssel kommagetrennt als `ADMIN_TOTP_SECRETS` in Nodion speichern. **Secret** anhaken und **Build** frei lassen. Außerdem `ADMIN_TOTP_REQUIRED=true` für die Laufzeit setzen. Die App-Version mit Zwei-Faktor-Unterstützung muss für diesen Schritt bereits ausgerollt sein. Danach neu deployen und die Anmeldung mit den eingerichteten Geräten prüfen.
+4. Eine Kopie der Einrichtungsschlüssel und ihrer Zuordnung im geschützten Passwortmanager des Vereins hinterlegen. Bei Geräteverlust oder Ausscheiden den betreffenden Schlüssel entfernen oder ersetzen und neu deployen. Änderungen an der Liste beenden alle laufenden Admin-Sitzungen. Die Sicherheitskopie ermöglicht dem Betreiber auch die Einrichtung eines Ersatzgeräts.
+
+Die Vier- und Acht-Stunden-Fristen und der sofortige serverseitige Logout gelten weiterhin. Bei `ADMIN_TOTP_REQUIRED=true` führt eine fehlende Schlüsselliste zu einem Startfehler. Für einen Rückbau oder eine Wiederherstellung aus einem älteren Stand die Zugangsdaten zusammen mit der passenden Datenbanksicherung verwalten.
+
 ### Alter Render-Blueprint
 
 Der Render-Blueprint legt einen kostenlosen Webdienst und eine kostenlose, nur intern erreichbare PostgreSQL-Datenbank in Frankfurt an. Die Datenbank übersteht Neustarts und Deployments, läuft aber 30 Tage nach der Erstellung ab. Vor Ablauf die Buchungsdaten sichern und bei Bedarf zu einer dauerhaft verfügbaren PostgreSQL-Datenbank umziehen.
