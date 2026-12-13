@@ -19,6 +19,8 @@ npm test
 
 ## Hosting für den Verein
 
+Die Vereinswebsite und der aktive KuH-Kalender laufen bei Nodion. Der alte Render-Webdienst `vam09-kuh-s3qy.onrender.com` liefert über den normalen Startbefehl nur die Weiterleitung. Seine Buchungs-API ist dort abgeschaltet.
+
 Der Render-Blueprint legt einen kostenlosen Webdienst und eine kostenlose, nur intern erreichbare PostgreSQL-Datenbank in Frankfurt an. Die Datenbank übersteht Neustarts und Deployments, läuft aber 30 Tage nach der Erstellung ab. Vor Ablauf die Buchungsdaten sichern und bei Bedarf zu einer dauerhaft verfügbaren PostgreSQL-Datenbank umziehen.
 
 Im Render-Dashboard den Blueprint aus dem GitHub-Repository und dem gewünschten Branch auswählen. Render hinterlegt die Datenbankverbindung als `DATABASE_URL` und erzeugt `ADMIN_PASSWORD` und `SESSION_KEY`. Der Benutzername für die Buchungsverwaltung lautet standardmäßig `vam09-vorstand` und kann über die optionale Variable `ADMIN_USERNAME` geändert werden. Das Passwort für die Buchungsverwaltung steht auf der Environment-Seite des Webdienstes und kann dort durch ein eigenes Passwort mit mindestens 24 Zeichen ersetzt werden. Nach einer Änderung von Benutzername oder Passwort müssen sich alle Admins neu anmelden. Die Website verwendet die von Render gesetzte öffentliche URL. Nach Leerlauf kann der erste Seitenaufruf länger dauern.
