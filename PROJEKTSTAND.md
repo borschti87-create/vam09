@@ -18,7 +18,7 @@ Stand 13.12.2026. Für neue Chats zuerst diese Datei lesen. Danach nur die verli
 
 ## Offen
 
-- Follow-up zum Sicherheits-Audit vom 13.12.2026. Die 15 Punkte der Reihe nach einzeln mit Jan besprechen und erst nach Freigabe bearbeiten. AUD-01 erhielt als beschlossene Maßnahme die Tageserinnerung. Mit AUD-02 weitermachen, sobald Jan danach fragt. Der ausführliche Bericht `SECURITY_AUDIT.md` wurde lokal gehalten.
+- Follow-up zum Sicherheits-Audit vom 13.12.2026. Die 15 Punkte der Reihe nach einzeln mit Jan besprechen und erst nach Freigabe bearbeiten. AUD-01 erhielt als beschlossene Maßnahme die Tageserinnerung. AUD-02 erhielt als beschlossene Maßnahme Versandlimits und eine Warteschlange für automatische E-Mails. Commit `26e82f8` ist auf Nodion ausgerollt. Mit AUD-03 weitermachen, sobald Jan danach fragt. Der ausführliche Bericht `SECURITY_AUDIT.md` wurde lokal gehalten.
 - Nodion zeigte Hinweise zu `tar`, `glob` und `minimatch`. Diese drei Pakete fehlen im App-Lockfile und werden von npm selbst mitgeliefert. Falls die Meldungen bleiben, Stand des Nodion-Images mit dem Anbieter klären.
 - Online-Mitgliedsantrag ist ein Vorschlag an den Vorstand. Satzung § 5.6 verlangt einen schriftlichen Antrag und die Aufnahmeentscheidung des Vorstands. § 5.2 verlangt bei Minderjährigen schriftliche Zustimmung der gesetzlichen Vertretung. Digitales SEPA separat mit der Bank klären. Der bestehende PDF-Antrag ist der aktuelle Weg.
 
