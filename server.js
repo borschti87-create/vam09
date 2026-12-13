@@ -1,5 +1,5 @@
 import express from 'express';
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -15,6 +15,7 @@ import { createPublicCalendarReadLimit } from './public-calendar-reads.js';
 import { createAdminSession, touchAdminSession, deleteExpiredAdminSessions } from './admin-sessions.js';
 import { enqueueAdminMail, deleteAdminMail, adminMailSent, deliverAdminMail } from './booking-admin-mail.js';
 import { bookingReference, insertBookingWithReference } from './booking-reference.js';
+import { createMailSettingsCipher, migrateStoredMailKey } from './mail-settings-key.js';
 
 const production = process.env.NODE_ENV === 'production';
 const adminUsername = (process.env.ADMIN_USERNAME || 'vam09-vorstand').trim().toLowerCase();
@@ -28,6 +29,7 @@ if (production && (!process.env.DATABASE_URL || !process.env.SESSION_KEY || !sit
     throw new Error('Im Produktionsbetrieb sind DATABASE_URL, SESSION_KEY und die öffentliche URL erforderlich.');
 }
 const settingsKey = createHmac('sha256', process.env.SESSION_KEY || adminPassword).update('vam09-settings-v1').digest();
+const mailSettingsCipher = createMailSettingsCipher(settingsKey, process.env.MAIL_SETTINGS_KEY);
 
 const databasePoolSize = 5;
 const readPublicCalendar = createPublicCalendarReadLimit(databasePoolSize - 2);
@@ -157,18 +159,20 @@ const paypalPattern = /^(?:(?:https:\/\/)?(?:www\.)?paypal\.(?:me\/|com\/paypalm
 const emailPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const providerKeyPattern = /^re_[A-Za-z0-9_-]{8,200}$/;
 
-function seal(value) {
-    const nonce = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', settingsKey, nonce);
-    const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
-    return Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
+function resolveMailKey(saved) {
+    if (saved.emailKey === undefined) return process.env.RESEND_API_KEY;
+    if (typeof saved.emailKey !== 'string' || !saved.emailKey) return null;
+    try {
+        return mailSettingsCipher.unseal(saved.emailKey);
+    } catch {
+        return null;
+    }
 }
 
-function unseal(value) {
-    const encrypted = Buffer.from(value, 'base64url');
-    const cipher = createDecipheriv('aes-256-gcm', settingsKey, encrypted.subarray(0, 12));
-    cipher.setAuthTag(encrypted.subarray(12, 28));
-    return Buffer.concat([cipher.update(encrypted.subarray(28)), cipher.final()]).toString('utf8');
+try {
+    await migrateStoredMailKey(transaction, mailSettingsCipher);
+} catch (error) {
+    console.error('Der gespeicherte Resend-Schlüssel konnte nicht übernommen werden:', error.code || error.name);
 }
 
 async function readSettings(client = db, lock = false) {
@@ -176,15 +180,16 @@ async function readSettings(client = db, lock = false) {
     return rows[0].settings;
 }
 
-function displaySettings(saved) {
+function displaySettings(saved, token = resolveMailKey(saved)) {
     const paypal = saved.paypal ?? (process.env.PAYPAL_ME || '').match(paypalPattern)?.[1] ?? '';
     const fallbackFrom = process.env.BOOKING_FROM ?? '';
     const emailFrom = saved.emailFrom ?? (fallbackFrom.match(/<([^<>]+)>$/)?.[1] ?? fallbackFrom);
-    const emailKeySet = saved.emailKey === undefined ? Boolean(process.env.RESEND_API_KEY) : Boolean(saved.emailKey);
+    const emailKeySet = Boolean(token);
     return {
         paypal, paypalEnabled: saved.paypalEnabled ?? Boolean(paypal),
         emailFrom, emailKeySet, emailEnabled: saved.emailEnabled ?? Boolean(emailFrom && emailKeySet),
-        approvalRequired: saved.approvalRequired === true, approvalEmail: saved.approvalEmail ?? kuhEmail
+        approvalRequired: saved.approvalRequired === true, approvalEmail: saved.approvalEmail ?? kuhEmail,
+        ...(saved.emailKey && !emailKeySet ? { emailKeyUnreadable: true } : {})
     };
 }
 
@@ -312,9 +317,9 @@ app.get('/api/calendar', limitPublicCalendarRequests, async (req, res) => {
 });
 
 async function sendEmail(saved, to, subject, body, key, { attachments, html, sandbox = false } = {}) {
-    const settings = displaySettings(saved);
+    const token = resolveMailKey(saved);
+    const settings = displaySettings(saved, token);
     if (!settings.emailKeySet || (!sandbox && (!settings.emailEnabled || !settings.emailFrom))) return false;
-    const token = saved.emailKey === undefined ? process.env.RESEND_API_KEY : saved.emailKey && unseal(saved.emailKey);
     const from = sandbox ? 'KuH-Mailtest <onboarding@resend.dev>' : saved.emailFrom ?? process.env.BOOKING_FROM;
     const response = await fetch('https://api.resend.com/emails', {
         method: 'POST',
@@ -713,7 +718,12 @@ app.post('/api/admin/settings', async (req, res) => {
         if (approvalEmail !== undefined) next.approvalEmail = approvalEmail;
         if (approvalRequired !== undefined) next.approvalRequired = approvalRequired;
         if (removeEmailKey) next.emailKey = null;
-        if (emailKey) next.emailKey = seal(emailKey);
+        if (emailKey) {
+            if (mailSettingsCipher.isDedicated(current.emailKey) && !mailSettingsCipher.hasDedicatedKey) {
+                fail(409, 'Der Verschlüsselungsschlüssel für die Mail-Einstellungen fehlt. Bitte MAIL_SETTINGS_KEY in der Hosting-Konfiguration prüfen.');
+            }
+            next.emailKey = mailSettingsCipher.seal(emailKey);
+        }
         const result = displaySettings(next);
         if (emailEnabled && !result.emailKeySet) fail(400, 'Für E-Mail-Bestätigungen ist ein Resend-API-Schlüssel erforderlich.');
         if (result.approvalRequired && (!result.approvalEmail || !emailEnabled || !result.emailKeySet)) {

@@ -629,9 +629,14 @@ function displaySettings(result) {
     settingsForm.elements.approvalEmail.value = result.approvalEmail;
     settingsForm.elements.emailKey.value = '';
     settingsForm.elements.removeEmailKey.checked = false;
-    document.querySelector('#admin-key-status').textContent = result.emailKeySet
-        ? 'Ein Schlüssel ist hinterlegt. Lass das Feld leer, um ihn zu behalten.'
-        : 'Noch kein Schlüssel hinterlegt.';
+    const keyStatus = document.querySelector('#admin-key-status');
+    if (result.emailKeyUnreadable) {
+        keyStatus.textContent = 'Der hinterlegte Schlüssel kann nicht gelesen werden. Prüfe die Hosting-Konfiguration oder hinterlege den Resend-Schlüssel erneut.';
+    } else {
+        keyStatus.textContent = result.emailKeySet
+            ? 'Ein Schlüssel ist hinterlegt. Lass das Feld leer, um ihn zu behalten.'
+            : 'Noch kein Schlüssel hinterlegt.';
+    }
     canSendTest = result.emailKeySet;
     testEmailForm.querySelector('button').disabled = !canSendTest;
 }
