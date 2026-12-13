@@ -3,6 +3,7 @@ const panel = document.querySelector('#admin-panel');
 const schedule = document.querySelector('#admin-slots');
 const message = document.querySelector('#admin-status');
 const bookings = document.querySelector('#admin-bookings');
+const linkedDayBooking = document.querySelector('#admin-linked-day-booking');
 const requests = document.querySelector('#admin-requests');
 const withdrawals = document.querySelector('#admin-withdrawals');
 const withdrawalDate = new Intl.DateTimeFormat('de-DE', {
@@ -38,7 +39,6 @@ const yearStatus = document.querySelector('#admin-year-status');
 const dateLabel = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full', timeZone: 'UTC' });
 const monthLabel = new Intl.DateTimeFormat('de-DE', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 let monthRequest;
-let monthListRequest;
 let monthCategory;
 let rejectionBooking;
 let decisionAction;
@@ -47,7 +47,7 @@ let canSendTest = false;
 const rooms = { proberaum: 'KuH-Proberaum', werkstatt: 'KuH-DIY-Werkstatt' };
 const euro = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const hourLabel = hour => `${String(hour).padStart(2, '0')}:00`;
-let loadRequest;
+const pagedListRequests = new WeakMap();
 const today = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit'
 }).format(new Date());
@@ -82,16 +82,14 @@ async function api(path, data, signal) {
 
 function showLogin() {
     clearTimeout(sessionTimer);
-    withdrawals.replaceChildren();
-    loadRequest?.abort();
+    for (const list of [requests, withdrawals, bookings, monthListItems]) resetPagedList(list);
+    linkedDayBooking.replaceChildren();
     monthRequest?.abort();
-    monthListRequest?.abort();
     yearRequest?.abort();
     yearMonths.replaceChildren();
     yearOverview.open = false;
     monthCategory = undefined;
     monthList.hidden = true;
-    monthListItems.replaceChildren();
     if (rejectionDialog.open) rejectionDialog.close();
     settingsPanel.open = false;
     settingsForm.reset();
@@ -109,8 +107,6 @@ function showLogin() {
     schedule.reset();
     weekdays.hidden = true;
     slotStatus.textContent = '';
-    bookings.replaceChildren();
-    requests.replaceChildren();
     document.querySelector('#admin-hours').textContent = '';
 }
 
@@ -267,77 +263,129 @@ function renderLinkedApproval(day, dayBookings) {
     linkedApprovalContent.replaceChildren(summary, text('p', 'Mit deiner Zusage wird der Termin bestätigt und die buchende Person erhält eine E-Mail.'), button);
 }
 
-async function loadRequests() {
-    try {
-        const result = await api('/api/admin/requests');
-        if (panel.hidden) return;
-        const entries = result.requests.map(request => {
-            const url = new URLSearchParams({ tag: request.day, anfrage: request.id });
-            const label = `${dateLabel.format(new Date(request.day))}, ${hourLabel(request.start_hour)} · ${rooms[request.room]} · ${request.reference}`;
-            const link = text('a', label);
-            link.className = 'text-link';
-            link.href = `admin.html?${url}`;
-            const item = document.createElement('p');
-            item.append(link);
-            if (!request.request_email_sent) item.append(' · E-Mail ausstehend');
-            return item;
-        });
-        requests.replaceChildren(...(entries.length ? entries : [text('p', 'Zurzeit gibt es keine offenen Anfragen.')]));
-    } catch (error) {
-        showError(error);
-    }
+function resetPagedList(container) {
+    pagedListRequests.get(container)?.abort();
+    pagedListRequests.delete(container);
+    container.replaceChildren();
 }
 
-async function loadWithdrawals() {
-    try {
-        const result = await api('/api/admin/withdrawals');
-        if (panel.hidden) return;
-        const entries = result.withdrawals.map(entry => {
-            const item = document.createElement('article');
-            item.className = 'calendar-panel';
-            const date = withdrawalDate.format(new Date(entry.received_at));
-            const done = text('button', 'Als bearbeitet markieren');
-            done.className = 'button button-small button-line';
-            done.type = 'button';
-            done.addEventListener('click', async () => {
-                done.disabled = true;
-                try {
-                    await api(`/api/admin/withdrawals/${entry.id}`, {});
-                    await loadWithdrawals();
-                } catch (error) {
-                    showError(error);
-                    done.disabled = false;
-                }
-            });
-            item.append(text('h3', entry.booking_reference), text('p', `${entry.name} · ${entry.email}`),
-                text('p', `Eingang am ${date} Uhr · ${entry.id}`), done);
-            return item;
-        });
-        withdrawals.replaceChildren(...(entries.length ? entries : [text('p', 'Zurzeit gibt es keine offenen Widerrufe.')]));
-    } catch (error) {
-        showError(error);
-    }
-}
-
-async function load() {
-    if (!schedule.elements.day.validity.valid) return;
-    loadRequest?.abort();
+async function loadPagedList(container, path, parameters, listName, render, emptyText, firstPage) {
+    resetPagedList(container);
     const request = new AbortController();
-    loadRequest = request;
+    pagedListRequests.set(container, request);
+    const items = document.createElement('div');
+    const status = text('p', 'Liste wird geladen …');
+    status.setAttribute('role', 'status');
+    status.tabIndex = -1;
+    const more = text('button', 'Weitere anzeigen');
+    more.className = 'button button-small button-line';
+    more.type = 'button';
+    more.hidden = true;
+    container.replaceChildren(items, status, more);
+    let cursor = null;
+    let loaded = 0;
+    let first = true;
+    let stale = false;
+
+    async function showPage() {
+        if (stale) return loadPagedList(container, path, parameters, listName, render, emptyText, firstPage);
+        const keepFocus = !more.hidden && document.activeElement === more;
+        more.disabled = true;
+        const query = new URLSearchParams(parameters);
+        if (cursor) query.set('after', cursor);
+        try {
+            const result = await api(`${path}?${query}`, undefined, request.signal);
+            if (request.signal.aborted) return;
+            if (first) firstPage?.(result);
+            const entries = result[listName];
+            items.append(...entries.map(render));
+            loaded += entries.length;
+            first = false;
+            cursor = result.page.next;
+            stale = !cursor && loaded < result.page.total;
+            status.textContent = stale ? 'Die Liste hat sich geändert. Bitte lade sie erneut.'
+                : loaded ? `${loaded} von ${Math.max(loaded, result.page.total)} Einträgen angezeigt` : emptyText;
+            more.textContent = stale ? 'Liste neu laden' : 'Weitere anzeigen';
+            more.hidden = !cursor && !stale;
+            if (more.hidden && keepFocus) status.focus({ preventScroll: true });
+        } catch (error) {
+            if (request.signal.aborted) return;
+            if (error.status === 401) return showError(error);
+            status.textContent = 'Die Liste konnte nicht geladen werden.';
+            more.textContent = 'Erneut versuchen';
+            more.hidden = false;
+        } finally {
+            more.disabled = false;
+        }
+    }
+
+    more.addEventListener('click', showPage);
+    await showPage();
+}
+
+function loadRequests() {
+    return loadPagedList(requests, '/api/admin/requests', {}, 'requests', request => {
+        const url = new URLSearchParams({ tag: request.day, anfrage: request.id });
+        const label = `${dateLabel.format(new Date(request.day))}, ${hourLabel(request.start_hour)} · ${rooms[request.room]} · ${request.reference}`;
+        const link = text('a', label);
+        link.className = 'text-link';
+        link.href = `admin.html?${url}`;
+        const item = document.createElement('p');
+        item.append(link);
+        if (!request.request_email_sent) item.append(' · E-Mail ausstehend');
+        return item;
+    }, 'Zurzeit gibt es keine offenen Anfragen.');
+}
+
+function loadWithdrawals() {
+    return loadPagedList(withdrawals, '/api/admin/withdrawals', {}, 'withdrawals', entry => {
+        const item = document.createElement('article');
+        item.className = 'calendar-panel';
+        const date = withdrawalDate.format(new Date(entry.received_at));
+        const done = text('button', 'Als bearbeitet markieren');
+        done.className = 'button button-small button-line';
+        done.type = 'button';
+        done.addEventListener('click', async () => {
+            done.disabled = true;
+            try {
+                await api(`/api/admin/withdrawals/${entry.id}`, {});
+                await loadWithdrawals();
+            } catch (error) {
+                showError(error);
+                done.disabled = false;
+            }
+        });
+        item.append(text('h3', entry.booking_reference), text('p', `${entry.name} · ${entry.email}`),
+            text('p', `Eingang am ${date} Uhr · ${entry.id}`), done);
+        return item;
+    }, 'Zurzeit gibt es keine offenen Widerrufe.');
+}
+
+function load() {
+    if (!schedule.elements.day.validity.valid) return;
     const day = schedule.elements.day.value;
-    try {
-        const result = await api(`/api/admin/schedule?${new URLSearchParams({ day })}`, undefined, request.signal);
-        if (request.signal.aborted) return;
+    const bookingId = deepLink.get('tag') === day ? deepLink.get('anfrage') : null;
+    const query = { day };
+    if (bookingId && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(bookingId)) query.booking = bookingId;
+    linkedDayBooking.replaceChildren();
+    linkedApproval.hidden = true;
+    document.querySelector('#admin-hours').textContent = '';
+    return loadPagedList(bookings, '/api/admin/schedule', query, 'bookings', booking => {
+        if (booking.id === bookingId) linkedDayBooking.replaceChildren();
+        return displayBooking(booking);
+    }, 'Für diesen Tag gibt es keine Buchungen.', result => {
         const open = result.hours.filter(entry => entry.room === schedule.elements.room.value).map(entry => hourLabel(entry.hour));
         document.querySelector('#admin-hours').textContent = open.length
             ? `Freie Stunden im gewählten Raum: ${open.join(', ')}`
             : 'Im gewählten Raum sind keine freien Stunden hinterlegt.';
         document.querySelector('#admin-bookings-title').textContent = `Buchungen am ${dateLabel.format(new Date(day))}`;
-        bookings.replaceChildren(...(result.bookings.length ? result.bookings.map(displayBooking) : [text('p', 'Für diesen Tag gibt es keine Buchungen.')]));
-        renderLinkedApproval(day, result.bookings);
-    } catch (error) {
-        if (!request.signal.aborted) showError(error);
-    }
+        linkedDayBooking.replaceChildren();
+        const linked = result.linkedBooking;
+        if (linked && !result.bookings.some(entry => entry.id === linked.id)) {
+            linkedDayBooking.append(text('p', 'Verlinkte Buchung'), displayBooking(linked));
+        }
+        renderLinkedApproval(day, linked ? [linked] : result.bookings);
+    });
 }
 
 async function showPanel() {
@@ -399,42 +447,36 @@ function renderMonth(month, entries) {
     markSelectedDay();
 }
 
-async function loadMonthList(focus = false) {
-    monthListRequest?.abort();
-    if (!monthCategory || !monthInput.validity.valid) return;
-    const request = new AbortController();
-    monthListRequest = request;
+function loadMonthList(focus = false) {
+    if (!monthCategory || !monthInput.validity.valid) {
+        resetPagedList(monthListItems);
+        return;
+    }
     const month = monthInput.value;
     const category = monthCategory;
     monthList.hidden = false;
     monthListTitle.textContent = `${monthLabels[category]} · ${monthLabel.format(new Date(`${month}-01`))}`;
-    monthListItems.replaceChildren(text('p', 'Liste wird geladen …'));
     if (focus) monthListTitle.focus();
-    try {
-        const result = await api(`/api/admin/month/details?${new URLSearchParams({ month, category })}`, undefined, request.signal);
-        if (request.signal.aborted) return;
-        const entries = category === 'free' ? result.hours.map(entry => {
-            const item = document.createElement('article');
-            const button = text('button', 'Tag im Kalender öffnen');
-            button.type = 'button';
-            button.className = 'button button-small button-line';
-            button.addEventListener('click', () => {
-                schedule.elements.day.value = entry.day;
-                schedule.elements.until.value = '';
-                schedule.elements.room.value = entry.room;
-                schedule.elements.day.dispatchEvent(new Event('change'));
-                schedule.elements.day.focus();
-            });
-            item.append(text('h3', `${dateLabel.format(new Date(entry.day))} · ${rooms[entry.room]}`),
-                text('p', entry.hours.map(hourLabel).join(' · ')), button);
-            return item;
-        }) : result.bookings.map(displayBooking);
-        monthListItems.replaceChildren(...(entries.length ? entries : [text('p', 'Keine Einträge in dieser Kategorie.')]));
-    } catch (error) {
-        if (request.signal.aborted) return;
-        if (error.status === 401) showError(error);
-        else monthListItems.replaceChildren(text('p', 'Die Liste konnte nicht geladen werden.'));
-    }
+    return loadPagedList(monthListItems, '/api/admin/month/details', { month, category },
+        category === 'free' ? 'hours' : 'bookings', category === 'free' ? displayOpenHours : displayBooking,
+        'Keine Einträge in dieser Kategorie.');
+}
+
+function displayOpenHours(entry) {
+    const item = document.createElement('article');
+    const button = text('button', 'Tag im Kalender öffnen');
+    button.type = 'button';
+    button.className = 'button button-small button-line';
+    button.addEventListener('click', () => {
+        schedule.elements.day.value = entry.day;
+        schedule.elements.until.value = '';
+        schedule.elements.room.value = entry.room;
+        schedule.elements.day.dispatchEvent(new Event('change'));
+        schedule.elements.day.focus();
+    });
+    item.append(text('h3', `${dateLabel.format(new Date(entry.day))} · ${rooms[entry.room]}`),
+        text('p', entry.hours.map(hourLabel).join(' · ')), button);
+    return item;
 }
 
 async function loadMonth(focusList = false) {
@@ -447,7 +489,7 @@ async function loadMonth(focusList = false) {
     nextMonth.disabled = month >= monthInput.max;
     if (monthDays.dataset.month !== month) {
         monthDays.dataset.month = month;
-        monthListRequest?.abort();
+        resetPagedList(monthListItems);
         monthList.hidden = true;
         monthTotals.replaceChildren();
         renderMonth(month, new Map());

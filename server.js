@@ -784,37 +784,95 @@ app.get('/api/admin/year', async (req, res) => {
     ]);
     res.json({ times: times.rows, bookings: bookings.rows });
 });
+const adminPageSize = 25;
+
+function adminPageId(value) {
+    if (value === undefined) return null;
+    if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Ungültige Position in der Liste.');
+    return value;
+}
+
+function adminPage(rows, total, key = row => row.id) {
+    const entries = rows.slice(0, adminPageSize);
+    return { entries, page: { total, next: rows.length > adminPageSize ? key(entries.at(-1)) : null } };
+}
+
+async function adminBookingPage(columns, where, args, after) {
+    const cursor = '$' + (args.length + 1);
+    const order = 'day, start_hour, room, id';
+    const [count, rows] = await Promise.all([
+        db.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE ${where}`, args),
+        db.query(`SELECT ${columns} FROM bookings WHERE ${where}
+            AND (${cursor}::uuid IS NULL OR (${order}) > (SELECT ${order} FROM bookings WHERE id=${cursor}))
+            ORDER BY ${order} LIMIT ${adminPageSize + 1}`, [...args, after])
+    ]);
+    const result = adminPage(rows.rows, count.rows[0].total);
+    result.entries = result.entries.map(booking => ({ ...booking, reference: reference(booking.id) }));
+    return result;
+}
+
 app.get('/api/admin/month/details', async (req, res) => {
     const [start, end] = monthRange(req.query.month);
     const category = req.query.category;
     if (category === 'free') {
-        const { rows } = await db.query(`SELECT day::text, room, array_agg(hour ORDER BY hour) AS hours FROM slots
-            WHERE day >= $1 AND day < $2 AND booking_id IS NULL GROUP BY day, room ORDER BY day, room`, [start, end]);
-        return res.json({ hours: rows });
+        let afterDay = null;
+        let afterRoom = null;
+        if (req.query.after !== undefined) {
+            if (typeof req.query.after !== 'string') fail(400, 'Ungültige Position in der Liste.');
+            const parts = req.query.after.split(':');
+            if (parts.length !== 2 || !rooms.has(parts[1])) fail(400, 'Ungültige Position in der Liste.');
+            afterDay = dateValue(parts[0]);
+            afterRoom = parts[1];
+            if (afterDay < start || afterDay >= end) fail(400, 'Ungültige Position in der Liste.');
+        }
+        const [count, hours] = await Promise.all([
+            db.query(`SELECT COUNT(*)::int AS total FROM (
+                SELECT day, room FROM slots WHERE day >= $1 AND day < $2 AND booking_id IS NULL GROUP BY day, room
+            ) AS open_days`, [start, end]),
+            db.query(`SELECT day::text, room, array_agg(hour ORDER BY hour) AS hours FROM slots
+                WHERE day >= $1 AND day < $2 AND booking_id IS NULL
+                  AND ($3::date IS NULL OR (day, room) > ($3::date, $4::text))
+                GROUP BY day, room ORDER BY day, room LIMIT ${adminPageSize + 1}`, [start, end, afterDay, afterRoom])
+        ]);
+        const { entries, page } = adminPage(hours.rows, count.rows[0].total, row => `${row.day}:${row.room}`);
+        return res.json({ hours: entries, page });
     }
     if (typeof category !== 'string' || !Object.hasOwn(monthBookingFilters, category)) fail(400, 'Unbekannte Buchungsliste.');
-    const { rows } = await db.query(`SELECT day::text, ${adminBookingColumns} FROM bookings
-        WHERE day >= $1 AND day < $2 AND ${monthBookingFilters[category]} ORDER BY day, start_hour, room, id`, [start, end]);
-    res.json({ bookings: rows.map(booking => ({ ...booking, reference: reference(booking.id) })) });
+    const { entries, page } = await adminBookingPage(`day::text, ${adminBookingColumns}`,
+        `day >= $1 AND day < $2 AND ${monthBookingFilters[category]}`, [start, end], adminPageId(req.query.after));
+    res.json({ bookings: entries, page });
 });
 app.get('/api/admin/schedule', async (req, res) => {
     const day = dateValue(req.query.day);
-    const [hours, bookings] = await Promise.all([
+    const after = adminPageId(req.query.after);
+    const linkedId = adminPageId(req.query.booking);
+    const [hours, bookings, linked] = await Promise.all([
         db.query('SELECT room, hour FROM slots WHERE day=$1 AND booking_id IS NULL ORDER BY room, hour', [day]),
-        db.query(`SELECT ${adminBookingColumns}
-                  FROM bookings WHERE day=$1 ORDER BY start_hour, room`, [day])
+        adminBookingPage(adminBookingColumns, 'day=$1', [day], after),
+        linkedId ? db.query(`SELECT ${adminBookingColumns} FROM bookings WHERE day=$1 AND id=$2`, [day, linkedId]) : null
     ]);
-    res.json({ hours: hours.rows, bookings: bookings.rows.map(booking => ({ ...booking, reference: reference(booking.id) })) });
+    const linkedBooking = linked?.rows[0];
+    res.json({
+        hours: hours.rows, bookings: bookings.entries, page: bookings.page,
+        linkedBooking: linkedBooking ? { ...linkedBooking, reference: reference(linkedBooking.id) } : undefined
+    });
 });
 app.get('/api/admin/requests', async (req, res) => {
-    const { rows } = await db.query(`SELECT id, room, day::text, start_hour, request_email_sent
-        FROM bookings WHERE approval_status='pending' AND contact_deleted_at IS NULL ORDER BY day, start_hour LIMIT 100`);
-    res.json({ requests: rows.map(row => ({ ...row, reference: reference(row.id) })) });
+    const { entries, page } = await adminBookingPage('id, room, day::text, start_hour, request_email_sent',
+        monthBookingFilters.pending, [], adminPageId(req.query.after));
+    res.json({ requests: entries, page });
 });
 app.get('/api/admin/withdrawals', async (req, res) => {
-    const { rows } = await db.query(`SELECT id, name, booking_reference, email, received_at
-        FROM booking_withdrawals WHERE processed_at IS NULL ORDER BY received_at LIMIT 100`);
-    res.json({ withdrawals: rows });
+    const after = adminPageId(req.query.after);
+    const [count, rows] = await Promise.all([
+        db.query('SELECT COUNT(*)::int AS total FROM booking_withdrawals WHERE processed_at IS NULL'),
+        db.query(`SELECT id, name, booking_reference, email, received_at
+            FROM booking_withdrawals WHERE processed_at IS NULL
+              AND ($1::uuid IS NULL OR (received_at, id) > (SELECT received_at, id FROM booking_withdrawals WHERE id=$1))
+            ORDER BY received_at, id LIMIT ${adminPageSize + 1}`, [after])
+    ]);
+    const { entries, page } = adminPage(rows.rows, count.rows[0].total);
+    res.json({ withdrawals: entries, page });
 });
 app.post('/api/admin/withdrawals/:id', async (req, res) => {
     if (!uuid.test(req.params.id)) fail(400, 'Ungültige Vorgangsnummer.');
